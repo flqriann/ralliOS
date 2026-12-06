@@ -1,0 +1,11 @@
+# <file system>	<mount pt>	<type>	<options>			<dump>	<pass>
+/dev/root	/		ext4	ro,noatime			0	0
+proc		/proc		proc	defaults			0	0
+devpts		/dev/pts	devpts	defaults,gid=5,mode=620,ptmxmode=0666	0	0
+tmpfs		/dev/shm	tmpfs	mode=0777,size=64m		0	0
+tmpfs		/tmp		tmpfs	mode=1777,size=64m		0	0
+tmpfs		/run		tmpfs	mode=0755,nosuid,nodev,size=64m	0	0
+tmpfs		/media		tmpfs	mode=0755,size=1m		0	0
+sysfs		/sys		sysfs	defaults			0	0
+/dev/mmcblk0p1	/boot		vfat	ro,noauto			0	0
+# /data (mmcblk0p3) wird von /etc/init.d/S05data gemountet (inkl. fsck/Reparatur)

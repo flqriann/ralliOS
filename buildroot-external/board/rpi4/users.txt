@@ -1,0 +1,1 @@
+ralliart 1000 ralliart 1000 =ZONF9EEF2THGRJ /home/ralliart /bin/sh audio,video,input,dialout Ralliart Wartung

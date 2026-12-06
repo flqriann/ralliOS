@@ -1,0 +1,4 @@
+# Shell-Skripte und Buildroot-Dateien muessen LF behalten (sonst bricht der Pi beim Booten ab)
+* text=auto eol=lf
+*.ttf binary
+*.png binary

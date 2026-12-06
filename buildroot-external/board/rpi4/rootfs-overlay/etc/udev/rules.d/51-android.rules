@@ -1,0 +1,2 @@
+# Android-Handys: libusb-Zugriff für Android Auto per Kabel
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0660"

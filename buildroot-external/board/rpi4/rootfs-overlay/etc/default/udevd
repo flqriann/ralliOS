@@ -1,0 +1,4 @@
+# Schneller Start: nicht bis zu 30 s auf alle Geräte warten. Die Oberfläche
+# wartet selbst auf das Display (usr/libexec/ralliart/session), Touch und
+# USB-Geräte werden auch später noch erkannt.
+SETTLE_TIMEOUT=3

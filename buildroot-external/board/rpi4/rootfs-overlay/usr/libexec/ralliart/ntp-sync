@@ -1,0 +1,6 @@
+#!/bin/sh
+# Von BusyBox-ntpd nach erfolgreicher Synchronisierung aufgerufen
+[ "$1" = "stratum" ] || [ "$1" = "step" ] || exit 0
+date +%s > /data/ralliart/clock
+[ -e /dev/rtc0 ] && hwclock -w -u 2>/dev/null
+exit 0

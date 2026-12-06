@@ -1,0 +1,10 @@
+config BR2_PACKAGE_PIPER_BIN
+	bool "piper-bin"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  Piper – neuronale Sprachausgabe (offline), mit der Stimme
+	  de_DE-kerstin-low für Navigationsansagen.
+
+	  https://github.com/rhasspy/piper

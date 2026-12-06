@@ -1,0 +1,66 @@
+# Ralliart Head Unit – Raspberry Pi 4B Firmware-Konfiguration
+# Doku: https://www.raspberrypi.com/documentation/computers/config_txt.html
+
+[pi4]
+start_file=start4.elf
+fixup_file=fixup4.dat
+
+[all]
+kernel=Image
+arm_64bit=1
+
+# ---- Schneller Boot ----------------------------------------------------------
+boot_delay=0
+disable_splash=1
+disable_overscan=1
+# Erste 20 s mit vollem Takt booten
+initial_turbo=20
+# Kein Kamera-/Display-Autodetect der Firmware (spart Zeit, Overlays explizit)
+camera_auto_detect=0
+display_auto_detect=0
+
+# ---- Grafik: KMS/DRM fuer Qt eglfs ------------------------------------------
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+# Firmware gibt von Anfang an 1024x600 aus (wie Kernel und Qt) -> das Display
+# muss beim Start nicht mehrfach den Modus wechseln (kein An/Aus-Flackern).
+hdmi_force_hotplug=1
+hdmi_group=2
+hdmi_mode=87
+hdmi_cvt=1024 600 60 6 0 0 0
+hdmi_drive=2
+# Offizielles 7"-DSI-Display statt HDMI? Dann diese Zeile aktivieren:
+#dtoverlay=vc4-kms-dsi-7inch
+
+# ---- Audio -------------------------------------------------------------------
+# Onboard-Klinke (fuer Tests). Besser: USB-DAC oder DAC-HAT, siehe docs/HARDWARE.md
+dtparam=audio=on
+# Beispiel HiFiBerry DAC+ / kompatibler I2S-DAC:
+#dtoverlay=hifiberry-dacplus
+
+# ---- Uhr: RTC-Modul DS3231 an I2C (GPIO2 = SDA Pin 3, GPIO3 = SCL Pin 5) -----
+# Ohne Modul harmlos. Mit Modul stimmt die Uhrzeit auch ohne Internet.
+dtparam=i2c_arm=on
+dtoverlay=i2c-rtc,ds3231
+
+# ---- UART-Konsole (Debug, GPIO14/15) ----------------------------------------
+enable_uart=1
+
+# ---- Fahrzeug-Signale (ueber Optokoppler, aktiv LOW) -------------------------
+# Tastencodes werden von der App per evdev gelesen (src/core/GpioInputs.cpp).
+# Zuendung / Klemme 15  -> GPIO17 -> KEY_PROG1 (148)
+dtoverlay=gpio-key,gpio=17,active_low=1,gpio_pull=up,label=ignition,keycode=148
+# Rueckfahrlicht / ISO A3 -> GPIO27 -> KEY_PROG2 (149)
+dtoverlay=gpio-key,gpio=27,active_low=1,gpio_pull=up,label=reverse,keycode=149
+# Beleuchtung / Klemme 58 -> GPIO22 -> KEY_PROG3 (202)
+dtoverlay=gpio-key,gpio=22,active_low=1,gpio_pull=up,label=lights,keycode=202
+
+# ---- Ausgaenge ---------------------------------------------------------------
+# GPIO23 = POWER_HOLD: High solange Linux laeuft, Low nach dem Herunterfahren.
+# Haelt die Selbsthaltung der Stromversorgung (siehe docs/HARDWARE.md).
+gpio=23=op,dh
+dtoverlay=gpio-poweroff,gpiopin=23,active_low=1
+# GPIO24 = Remote-Ausgang (ISO A5) fuer Verstaerker. Steuerung ueber
+# /sys/class/leds/amp-remote/brightness. Beim Start AUS – die App schaltet ihn
+# erst ein, wenn die Soundkarte bereit ist (kein Einschaltknacken).
+dtoverlay=gpio-led,gpio=24,label=amp-remote

@@ -1,0 +1,3 @@
+# SSH auf Port 22 – nur Schlüssel-Anmeldung (-s), kein root-Login (-w).
+# Gedacht für das LAN-Kabel; im Android-Auto-WLAN hat niemand den Schlüssel.
+DROPBEAR_ARGS="-s -w"

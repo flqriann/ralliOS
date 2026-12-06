@@ -1,0 +1,7 @@
+menu "Ralliart Head Unit"
+source "$BR2_EXTERNAL_RALLIART_PATH/package/aasdk/Config.in"
+source "$BR2_EXTERNAL_RALLIART_PATH/package/maplibre-native-qt/Config.in"
+source "$BR2_EXTERNAL_RALLIART_PATH/package/valhalla/Config.in"
+source "$BR2_EXTERNAL_RALLIART_PATH/package/piper-bin/Config.in"
+source "$BR2_EXTERNAL_RALLIART_PATH/package/ralliart-hu/Config.in"
+endmenu

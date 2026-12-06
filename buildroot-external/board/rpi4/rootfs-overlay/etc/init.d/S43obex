@@ -1,0 +1,62 @@
+#!/bin/sh
+# obexd für Albumbilder vom Handy (AVRCP Cover Art, BIP).
+# obexd braucht einen D-Bus-Session-Bus; ohne Desktop starten wir einen eigenen.
+# Die App verbindet sich unter derselben Adresse (BluetoothManager).
+
+SOCK=/run/ralliart/dbus-session
+ADDR="unix:path=$SOCK"
+
+stop_pidfile() {
+	pidfile="$1"
+	[ -f "$pidfile" ] || return 0
+	pid=$(cat "$pidfile" 2>/dev/null)
+	case "$pid" in
+		''|*[!0-9]*) rm -f "$pidfile"; return 0 ;;
+	esac
+	start-stop-daemon -K -p "$pidfile" -s TERM 2>/dev/null
+	i=0
+	while [ $i -lt 30 ] && kill -0 "$pid" 2>/dev/null; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+	rm -f "$pidfile"
+}
+
+start() {
+	mkdir -p /run/ralliart
+	chmod 0755 /run/ralliart
+	rm -f "$SOCK"
+	start-stop-daemon -S -b -m -p /run/dbus-session.pid -x /usr/bin/dbus-daemon -- \
+		--session --nofork --address="$ADDR"
+	i=0
+	while [ $i -lt 20 ]; do
+		[ -S "$SOCK" ] && break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	# obexd mit automatischem Neustart (siehe obexd-loop)
+	start-stop-daemon -S -b -m -p /run/obexd-loop.pid -x /usr/libexec/ralliart/obexd-loop
+}
+
+stop() {
+	stop_pidfile /run/obexd-loop.pid
+	if pidof obexd >/dev/null 2>&1; then
+		killall -TERM obexd 2>/dev/null
+		i=0
+		while [ $i -lt 30 ] && pidof obexd >/dev/null 2>&1; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		pidof obexd >/dev/null 2>&1 && killall -KILL obexd 2>/dev/null
+	fi
+	stop_pidfile /run/dbus-session.pid
+	rm -f "$SOCK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop; sleep 0.5; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

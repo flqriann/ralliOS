@@ -1,0 +1,6 @@
+# Rechte für Wartungszugang (Benutzer ralliart = UID/GID 1000)
+# <name>				<type>	<mode>	<uid>	<gid>	<major>	<minor>	<start>	<inc>	<count>
+/home/ralliart				d	755	1000	1000	-	-	-	-	-
+/home/ralliart/.ssh			d	700	1000	1000	-	-	-	-	-
+/home/ralliart/.ssh/authorized_keys	f	600	1000	1000	-	-	-	-	-
+/etc/sudoers				f	440	0	0	-	-	-	-	-

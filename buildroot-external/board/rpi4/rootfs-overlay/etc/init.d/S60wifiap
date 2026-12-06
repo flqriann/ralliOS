@@ -1,0 +1,162 @@
+#!/bin/sh
+# WLAN-Access-Point fuer Wireless Android Auto (5 GHz).
+# Zugangsdaten werden beim ersten Start erzeugt und in /data abgelegt.
+# Die App liest /run/ralliart/wifi-ap.env fuer den Bluetooth-Handshake.
+#
+# /data/ralliart/wifi-ap.conf:
+#   WIFI_AP=1  SSID=...  PASSPHRASE=...  CHANNEL=36  COUNTRY=DE
+
+CONF=/data/ralliart/wifi-ap.conf
+IFACE=wlan0
+IP=192.168.50.1
+
+read_conf() {
+	WIFI_AP=1
+	SSID=""
+	PASSPHRASE=""
+	CHANNEL=36
+	COUNTRY=DE
+	cr=$(printf '\r')
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=${line%"$cr"}
+		case "$line" in
+			''|'#'*) continue ;;
+			*'='*) ;;
+			*) continue ;;
+		esac
+		key=${line%%=*}
+		val=${line#*=}
+		case "$val" in
+			\"*\") val=${val#\"}; val=${val%\"} ;;
+			\'*\') val=${val#\'}; val=${val%\'} ;;
+		esac
+		case "$key" in
+			WIFI_AP) WIFI_AP=$val ;;
+			SSID) SSID=$val ;;
+			PASSPHRASE) PASSPHRASE=$val ;;
+			CHANNEL) CHANNEL=$val ;;
+			COUNTRY) COUNTRY=$val ;;
+		esac
+	done < "$CONF"
+}
+
+stop_pidfile() {
+	pidfile="$1"
+	[ -f "$pidfile" ] || return 0
+	pid=$(cat "$pidfile" 2>/dev/null)
+	case "$pid" in
+		''|*[!0-9]*) rm -f "$pidfile"; return 0 ;;
+	esac
+	kill -TERM "$pid" 2>/dev/null
+	i=0
+	while [ $i -lt 30 ] && kill -0 "$pid" 2>/dev/null; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+	rm -f "$pidfile"
+}
+
+start() {
+	mkdir -p /data/ralliart /run/ralliart
+	chmod 0755 /run/ralliart
+
+	i=0
+	while [ $i -lt 30 ]; do
+		[ -e "/sys/class/net/$IFACE" ] && break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if [ ! -e "/sys/class/net/$IFACE" ]; then
+		echo "S60wifiap: Interface $IFACE nicht gefunden" >&2
+		echo "S60wifiap: Interface $IFACE nicht gefunden" > /dev/kmsg 2>/dev/null || true
+		return 1
+	fi
+
+	if [ ! -f "$CONF" ]; then
+		suffix=$(tr -d ':\n' < "/sys/class/net/$IFACE/address" 2>/dev/null | tail -c 4)
+		pass=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)
+		(
+			umask 077
+			cat > "$CONF.tmp" <<EOF
+WIFI_AP=1
+SSID=Ralliart-${suffix:-HU}
+PASSPHRASE=$pass
+CHANNEL=36
+COUNTRY=DE
+EOF
+		)
+		chmod 0600 "$CONF.tmp"
+		mv "$CONF.tmp" "$CONF"
+		sync
+	else
+		chmod 0600 "$CONF" 2>/dev/null || true
+	fi
+
+	read_conf
+	[ "$WIFI_AP" = "1" ] || return 0
+
+	(
+		umask 077
+		cat > /run/ralliart/hostapd.conf.tmp <<EOF
+interface=$IFACE
+driver=nl80211
+ssid=$SSID
+country_code=$COUNTRY
+ieee80211d=1
+hw_mode=a
+channel=$CHANNEL
+ieee80211n=1
+ieee80211ac=1
+wmm_enabled=1
+auth_algs=1
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$PASSPHRASE
+EOF
+	)
+	chmod 0600 /run/ralliart/hostapd.conf.tmp
+	mv /run/ralliart/hostapd.conf.tmp /run/ralliart/hostapd.conf
+
+	ip link set "$IFACE" up
+	ip addr flush dev "$IFACE"
+	ip addr add "$IP/24" dev "$IFACE"
+	hostapd -B -P /run/hostapd.pid /run/ralliart/hostapd.conf || return 1
+	# DHCP nur für das Handy (WLAN ist für Android Auto reserviert; kein DNS/Gateway)
+	dnsmasq -p 0 --interface="$IFACE" --bind-interfaces --except-interface=lo \
+		--dhcp-range=192.168.50.10,192.168.50.50,12h \
+		--dhcp-option=3 --dhcp-option=6 --no-resolv \
+		--pid-file=/run/dnsmasq.pid || { stop; return 1; }
+
+	BSSID=$(cat "/sys/class/net/$IFACE/address" 2>/dev/null)
+	if [ -z "$BSSID" ]; then
+		echo "S60wifiap: MAC-Adresse von $IFACE nicht lesbar" >&2
+		stop
+		return 1
+	fi
+	(
+		umask 077
+		cat > /run/ralliart/wifi-ap.env.tmp <<EOF
+SSID=$SSID
+PASSPHRASE=$PASSPHRASE
+BSSID=$BSSID
+IP=$IP
+EOF
+	)
+	chmod 0600 /run/ralliart/wifi-ap.env.tmp
+	mv /run/ralliart/wifi-ap.env.tmp /run/ralliart/wifi-ap.env
+}
+
+stop() {
+	stop_pidfile /run/dnsmasq.pid
+	stop_pidfile /run/hostapd.pid
+	rm -f /run/ralliart/wifi-ap.env
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -1,0 +1,4 @@
+# Nur lo hier. eth0 holt sich seine Adresse per DHCP im Hintergrund
+# (/etc/init.d/S41ethdhcp), damit der Start ohne Kabel nicht wartet.
+auto lo
+iface lo inet loopback

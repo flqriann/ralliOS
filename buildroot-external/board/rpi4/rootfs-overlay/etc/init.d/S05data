@@ -1,0 +1,68 @@
+#!/bin/sh
+# Persistente Datenpartition einhaengen (Einstellungen, BT-Kopplungen, Caches)
+
+DEV=/dev/mmcblk0p3
+MNT=/data
+
+# Datenpartition bis zum Kartenende vergrößern (einmalig nach dem Flashen,
+# danach ist nichts mehr zu tun). Platz für Kartendaten.
+grow_partition() {
+	disk=/sys/block/mmcblk0
+	[ -r "$disk/mmcblk0p3/start" ] || return 1
+	total=$(cat "$disk/size")
+	start=$(cat "$disk/mmcblk0p3/start")
+	size=$(cat "$disk/mmcblk0p3/size")
+	[ $((start + size)) -lt $((total - 65536)) ] || return 1
+	echo "S05data: Datenpartition wird vergrößert"
+	echo ", +" | sfdisk -q -N 3 --no-reread --no-tell-kernel /dev/mmcblk0 >/dev/null 2>&1 || return 1
+	partx -u -n 3 /dev/mmcblk0 2>/dev/null
+	return 0
+}
+
+start() {
+	# Gerät kann direkt nach dem Booten noch fehlen (bis zu 5 s warten)
+	i=0
+	while [ $i -lt 50 ]; do
+		[ -b "$DEV" ] && break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if [ ! -b "$DEV" ]; then
+		echo "S05data: $DEV nicht gefunden" >&2
+		return 1
+	fi
+
+	grown=0
+	grow_partition && grown=1
+
+	if ! mount -t ext4 -o noatime,commit=5 "$DEV" "$MNT" 2>/dev/null; then
+		echo "S05data: Reparatur von $DEV"
+		fsck.ext4 -p "$DEV" >/dev/null 2>&1
+		if ! mount -t ext4 -o noatime,commit=5 "$DEV" "$MNT" 2>/dev/null; then
+			if ! blkid "$DEV" >/dev/null 2>&1; then
+				echo "S05data: kein Dateisystem auf $DEV – neu formatieren"
+				mkfs.ext4 -q -F -L data "$DEV" && \
+					mount -t ext4 -o noatime,commit=5 "$DEV" "$MNT" || return 1
+			else
+				echo "S05data: Mount von $DEV fehlgeschlagen – Daten bleiben unangetastet" >&2
+				return 1
+			fi
+		fi
+	fi
+
+	# Dateisystem online mitwachsen lassen
+	[ $grown -eq 1 ] && resize2fs "$DEV" >/dev/null 2>&1
+
+	mkdir -p "$MNT/ralliart" "$MNT/bluetooth" "$MNT/dropbear" "$MNT/maps"
+	chmod 0700 "$MNT/bluetooth"
+	# Kartendaten spielt der Wartungsbenutzer per rsync auf
+	chown ralliart:ralliart "$MNT/maps" 2>/dev/null
+	# Bluetooth-Kopplungen dauerhaft speichern
+	mount --bind "$MNT/bluetooth" /var/lib/bluetooth
+}
+
+case "$1" in
+	start) start ;;
+	stop) sync; umount /var/lib/bluetooth 2>/dev/null; umount "$MNT" 2>/dev/null ;;
+	*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

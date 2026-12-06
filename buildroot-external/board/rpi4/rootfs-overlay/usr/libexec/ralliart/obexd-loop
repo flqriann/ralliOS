@@ -1,0 +1,14 @@
+#!/bin/sh
+# obexd (Albumbilder/Kontakte) am Laufen halten: stürzt er ab (z. B. beim
+# Verbinden eines Handys), nach kurzer Pause neu starten.
+OBEXD=/usr/libexec/bluetooth/obexd
+[ -x "$OBEXD" ] || exit 0
+mkdir -p /run/ralliart/obex/.cache
+export HOME=/run/ralliart/obex
+export XDG_CACHE_HOME=/run/ralliart/obex/.cache
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/ralliart/dbus-session
+while true; do
+	"$OBEXD" -n
+	echo "obexd beendet ($?) - Neustart" > /dev/kmsg
+	sleep 2
+done

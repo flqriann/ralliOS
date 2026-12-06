@@ -1,0 +1,51 @@
+# Ergaenzungen zu bcm2711_defconfig. Alles, was fuer den Start der UI
+# gebraucht wird, fest einkompilieren (kein Warten auf Modul-Laden).
+
+CONFIG_LOCALVERSION="-ralliart"
+# CONFIG_LOCALVERSION_AUTO is not set
+
+# Eingaben: Touch, GPIO-Tasten (Zuendung/Rueckwaerts/Licht)
+CONFIG_INPUT_EVDEV=y
+CONFIG_KEYBOARD_GPIO=y
+CONFIG_HID_MULTITOUCH=y
+CONFIG_INPUT_TOUCHSCREEN=y
+CONFIG_TOUCHSCREEN_USB_COMPOSITE=m
+CONFIG_TOUCHSCREEN_EDT_FT5X06=m
+
+# Ausgaenge: Power-Hold, Verstaerker-Remote
+CONFIG_POWER_RESET=y
+CONFIG_POWER_RESET_GPIO=y
+CONFIG_NEW_LEDS=y
+CONFIG_LEDS_CLASS=y
+CONFIG_LEDS_GPIO=y
+CONFIG_LEDS_TRIGGER_DEFAULT_ON=y
+
+# Audio
+CONFIG_SND_USB_AUDIO=m
+
+# Video: HW-H.264-Decoder (V4L2 M2M) + USB-Rueckfahrkamera (UVC)
+CONFIG_MEDIA_SUPPORT=m
+CONFIG_VIDEO_CODEC_BCM2835=m
+CONFIG_USB_VIDEO_CLASS=m
+
+# Bluetooth (Onboard BCM43455 ueber serdev)
+CONFIG_BT=m
+CONFIG_BT_RFCOMM=m
+CONFIG_BT_HCIUART=m
+CONFIG_BT_HCIUART_BCM=y
+CONFIG_SERIAL_DEV_BUS=y
+
+# USB-Sticks fuer Musik
+CONFIG_VFAT_FS=y
+CONFIG_EXFAT_FS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+
+# Keine Textkonsole auf dem Display (kein Cursor/Text zwischen Firmware und UI).
+# Diagnose über SSH oder die serielle Konsole.
+# CONFIG_FRAMEBUFFER_CONSOLE is not set
+
+# GPS-Empfänger (u-blox 7, VK-162) als /dev/ttyACM0
+CONFIG_USB_ACM=y
+CONFIG_INPUT_UINPUT=y

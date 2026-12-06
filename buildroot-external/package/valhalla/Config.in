@@ -1,0 +1,14 @@
+config BR2_PACKAGE_VALHALLA
+	bool "valhalla"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_PACKAGE_PROTOBUF_ARCH_SUPPORTS
+	select BR2_PACKAGE_BOOST
+	select BR2_PACKAGE_ZLIB
+	select BR2_PACKAGE_LZ4
+	select BR2_PACKAGE_PROTOBUF
+	help
+	  Valhalla – Offline-Routing mit Abbiegehinweisen, Spuren und
+	  deutschen Ansagetexten.
+
+	  https://github.com/valhalla/valhalla

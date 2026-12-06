@@ -1,0 +1,211 @@
+#!/bin/sh
+# Wählt die Soundkarte und erzeugt /run/ralliart/asound.conf
+# (dmix für mehrere gleichzeitige Streams + softvol "Master").
+#
+# Auswahl über /data/ralliart/audio.conf (auch in der App unter Einstellungen → Audio):
+#   AUDIO_CARD=auto | <Kartenname aus /proc/asound/cards, z. B. Device, Headphones>
+# auto: USB-Audio > I2S-DAC > Onboard-Klinke
+#
+#   start  beim Booten (im Hintergrund, wartet auf USB-Soundkarten)
+#   apply  sofort neu auswählen (App, udev beim Einstecken einer USB-Karte)
+#   usb    nur umschalten, wenn "auto" eingestellt ist (udev)
+
+CONF=/data/ralliart/audio.conf
+OUT=/run/ralliart/asound.conf
+LOCK=/run/ralliart/audio.lock
+
+setting() {
+	val=""
+	if [ -f "$CONF" ]; then
+		val=$(sed -n 's/^[[:space:]]*AUDIO_CARD[[:space:]]*=[[:space:]]*//p' "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'\r ")
+	fi
+	if printf '%s\n' "$val" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+		echo "$val"
+	else
+		echo "auto"
+	fi
+}
+
+card_id() {
+	# /proc/asound/cards: " 1 [Device         ]: USB-Audio - USB Audio Device"
+	grep -i "$1" /proc/asound/cards 2>/dev/null | head -n1 | sed -n 's/^ *[0-9]* \[\([^ ]*\) *\].*/\1/p'
+}
+
+pick_card() {
+	wanted=$(setting)
+	if [ "$wanted" != "auto" ]; then
+		# gewählte Karte vorhanden? sonst automatisch
+		grep -q "\[$wanted *\]" /proc/asound/cards 2>/dev/null && { echo "$wanted"; return; }
+	fi
+	for pattern in "USB-Audio" "snd_rpi\|hifiberry\|DAC" "Headphones"; do
+		id=$(card_id "$pattern")
+		[ -n "$id" ] && { echo "$id"; return; }
+	done
+	echo "0"
+}
+
+KEEPER_PID=/run/ralliart/audio-keeper.pid
+
+stop_keeper() {
+	[ -f "$KEEPER_PID" ] || return 0
+	pid=$(cat "$KEEPER_PID" 2>/dev/null)
+	case "$pid" in
+		''|*[!0-9]*) rm -f "$KEEPER_PID"; return 0 ;;
+	esac
+	kill -TERM "$pid" 2>/dev/null
+	i=0
+	while [ $i -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+	rm -f "$KEEPER_PID"
+}
+
+# Hält die Soundkarte mit Stille dauerhaft offen. Ständiges Öffnen/Schließen
+# (Ton startet/stoppt) erzeugt sonst bei vielen Karten ein Knacken.
+# FD 9 (audio.lock) unbedingt schließen, damit aplay den Lock nicht dauerhaft hält.
+start_keeper() {
+	aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 /dev/zero </dev/null >/dev/null 2>&1 9>&- &
+	echo $! > "$KEEPER_PID"
+}
+
+# hw_mute <karte> mute|unmute – schaltet die Ausgangsschalter der Karte selbst
+hw_mute() {
+	for ctl in Speaker PCM Headphone Digital; do
+		amixer -q -c "$1" sset "$ctl" "$2" 2>/dev/null
+	done
+}
+
+write_conf_locked() {
+	CARD="$1"
+	stop_keeper
+	cat > "$OUT.tmp" <<EOF
+# automatisch erzeugt von /etc/init.d/S31audio – Karte: $CARD
+pcm.ralliart_dmix {
+	type dmix
+	ipc_key 2048
+	ipc_perm 0666
+	slave {
+		pcm "hw:CARD=$CARD"
+		rate 48000
+		channels 2
+		period_size 1024
+		# 16384 Frames = 340 ms: Android Auto (WLAN) und Bluetooth liefern in
+		# Schüben – mit 85/170 ms gab es noch Aussetzer
+		buffer_size 16384
+	}
+}
+pcm.ralliart_softvol {
+	type softvol
+	slave.pcm "ralliart_dmix"
+	control { name "Master"; card "$CARD" }
+	max_dB 0.0
+}
+pcm.!default {
+	type plug
+	slave.pcm "ralliart_softvol"
+}
+ctl.!default {
+	type hw
+	card "$CARD"
+}
+EOF
+	chmod 0644 "$OUT.tmp"
+	mv "$OUT.tmp" "$OUT"
+
+	# Gegen Knacken: Ausgang der Karte stumm, solange sie geöffnet wird
+	hw_mute "$CARD" mute
+	# softvol-Regler "Master" anlegen: Der Kernel sperrt einen neu angelegten
+	# Regler für alle außer dem Prozess, der ihn angelegt hat, solange dieser
+	# läuft. Deshalb einmal kurz abspielen (Prozess endet, Sperre fällt weg) –
+	# legt ihn der Dauer-Stille-Strom an, kann niemand die Lautstärke ändern.
+	aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero >/dev/null 2>&1
+	start_keeper
+	sleep 1
+	if [ -f /data/ralliart/asound.state ]; then
+		alsactl -f /data/ralliart/asound.state restore "$CARD" 2>/dev/null
+	else
+		amixer -q sset Master 70% 2>/dev/null
+	fi
+	hw_mute "$CARD" mute
+	sleep 0.5
+	hw_mute "$CARD" unmute
+	echo "S31audio: Ausgabe über Karte $CARD" > /dev/kmsg
+	# Signal an die App: jetzt darf der Verstärker an (gegen Einschaltknacken)
+	touch /run/ralliart/audio-ready
+}
+
+write_conf() {
+	mkdir -p /run/ralliart
+	chmod 0755 /run/ralliart
+	(
+		flock -x 9
+		write_conf_locked "$1"
+	) 9>"$LOCK"
+}
+
+current_card() {
+	sed -n 's/^# automatisch.*Karte: //p' "$OUT" 2>/dev/null
+}
+
+start() {
+	# USB-Soundkarten erscheinen erst einige Sekunden nach dem Kernelstart
+	if [ "$(setting)" = "auto" ] && ls /sys/bus/usb/devices/*/bInterfaceClass >/dev/null 2>&1; then
+		for i in 1 2 3 4 5 6 7 8; do
+			grep -q "USB-Audio" /proc/asound/cards 2>/dev/null && break
+			# Audio-Interface (Klasse 01) am USB, aber Karte noch nicht da -> warten
+			grep -qx "01" /sys/bus/usb/devices/*/bInterfaceClass 2>/dev/null || break
+			sleep 1
+		done
+	fi
+	mkdir -p /run/ralliart
+	chmod 0755 /run/ralliart
+	(
+		flock -x 9
+		write_conf_locked "$(pick_card)"
+	) 9>"$LOCK"
+}
+
+stop() {
+	mkdir -p /run/ralliart
+	chmod 0755 /run/ralliart
+	(
+		flock -x 9
+		stop_keeper
+		CARD=$(current_card)
+		[ -n "$CARD" ] && alsactl -f /data/ralliart/asound.state store "$CARD" 2>/dev/null
+	) 9>"$LOCK"
+}
+
+case "$1" in
+	start) start & ;;
+	stop) stop ;;
+	apply)
+		mkdir -p /run/ralliart
+		chmod 0755 /run/ralliart
+		(
+			flock -x 9
+			write_conf_locked "$(pick_card)"
+		) 9>"$LOCK"
+		;;
+	# Beim Booten meldet udev die vorhandenen Karten nochmal als "add" ->
+	# nur umschalten, wenn sich die Karte wirklich ändert (sonst Knacken durch
+	# erneutes Schließen/Öffnen der Soundkarte).
+	usb)
+		[ "$(setting)" = "auto" ] || exit 0
+		[ -f "$OUT" ] || exit 0            # Start läuft noch, S31audio start wählt selbst
+		sleep 1
+		mkdir -p /run/ralliart
+		chmod 0755 /run/ralliart
+		(
+			flock -x 9
+			[ "$(setting)" = "auto" ] || exit 0
+			[ -f "$OUT" ] || exit 0
+			new=$(pick_card)
+			[ "$new" = "$(current_card)" ] && exit 0
+			write_conf_locked "$new"
+		) 9>"$LOCK"
+		;;
+	*) echo "Usage: $0 {start|stop|apply|usb}"; exit 1 ;;
+esac

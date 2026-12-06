@@ -1,0 +1,11 @@
+config BR2_PACKAGE_MAPLIBRE_NATIVE_QT
+	bool "maplibre-native-qt"
+	depends on BR2_PACKAGE_QT6
+	depends on BR2_INSTALL_LIBSTDCPP
+	select BR2_PACKAGE_QT6BASE_GUI
+	select BR2_PACKAGE_QT6BASE_NETWORK
+	select BR2_PACKAGE_QT6BASE_OPENGL
+	help
+	  MapLibre Native Qt – Vektorkarten (OpenGL ES), offline mit MBTiles.
+
+	  https://github.com/maplibre/maplibre-native-qt

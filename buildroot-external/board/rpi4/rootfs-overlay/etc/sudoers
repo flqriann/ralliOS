@@ -1,0 +1,4 @@
+# ralliart darf Systembefehle mit seinem Passwort ausführen (z. B. sudo mount -o remount,rw /)
+Defaults env_reset
+root     ALL=(ALL:ALL) ALL
+ralliart ALL=(ALL:ALL) ALL

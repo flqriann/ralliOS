@@ -1,0 +1,61 @@
+#!/bin/sh
+# Laufzeitumgebung für ralliart-hu; startet die App nach Absturz neu.
+# Ausgabe der App: /run/ralliart/app.log, letzter Absturz: /data/ralliart/last-crash.log
+
+export XDG_RUNTIME_DIR=/run/ralliart
+export RHU_DATA_DIR=/data/ralliart
+export HOME=/data/ralliart
+
+# Qt: Vollbild direkt auf KMS/DRM, ohne X11/Wayland
+export QT_QPA_PLATFORM=eglfs
+export QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+export QT_QPA_EGLFS_KMS_CONFIG=/run/ralliart/eglfs.json
+export QT_QPA_EGLFS_HIDECURSOR=1
+# Kein erzwungener Moduswechsel: Firmware/Kernel laufen schon mit 1024x600
+# (vermeidet, dass das Display beim Start kurz aus- und wieder angeht)
+unset QT_QPA_EGLFS_ALWAYS_SET_MODE
+# QML ist vorkompiliert (qmlcachegen); Root ist read-only
+export QML_DISABLE_DISK_CACHE=1
+# GStreamer-Plugin-Registry persistent halten (sonst Plugin-Scan bei jedem Start)
+export GST_REGISTRY=/data/ralliart/gst-registry.bin
+
+mkdir -p "$XDG_RUNTIME_DIR" "$RHU_DATA_DIR"
+chmod 0755 "$XDG_RUNTIME_DIR"
+
+# Auf den Display-Controller warten (vc4 wird per udev als Modul geladen).
+# Auf dem Pi 4 ist card0 meist v3d (nur Rendering) und card1 vc4 (Anzeige).
+DRM_CARD=""
+for i in $(seq 1 60); do
+	for c in /sys/class/drm/card[0-9]; do
+		if ls -d "$c"-* >/dev/null 2>&1; then
+			DRM_CARD=/dev/dri/$(basename "$c")
+			break 2
+		fi
+	done
+	sleep 0.1
+done
+[ -z "$DRM_CARD" ] && DRM_CARD=/dev/dri/card0
+cat > /run/ralliart/eglfs.json <<EOF2
+{ "device": "$DRM_CARD", "hwcursor": false, "pbuffers": true }
+EOF2
+
+fails=0
+while true; do
+	started=$(date +%s)
+	# Log sicher in /run/ralliart (0755) schreiben, lesbar für den SSH-Benutzer
+	touch /run/ralliart/app.log
+	chmod 0644 /run/ralliart/app.log
+	/usr/bin/ralliart-hu > /run/ralliart/app.log 2>&1
+	rc=$?
+	# Exit-Code 0 = gewolltes Beenden (z. B. Herunterfahren)
+	[ "$rc" -eq 0 ] && break
+	echo "ralliart-hu beendet mit $rc – Neustart" > /dev/kmsg
+	cp /run/ralliart/app.log /data/ralliart/last-crash.log 2>/dev/null
+	# Stürzt sie gleich beim Start immer wieder ab: länger warten statt Flackern
+	if [ $(( $(date +%s) - started )) -lt 5 ]; then
+		fails=$((fails + 1))
+	else
+		fails=0
+	fi
+	[ $fails -ge 3 ] && sleep 10 || sleep 1
+done

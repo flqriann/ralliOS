@@ -1,0 +1,165 @@
+name: Build RPi4 Image & Release
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  WORK: /home/runner/ralliart-build
+
+jobs:
+  build-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift
+          sudo apt-get clean
+          df -h
+
+      - name: Install Buildroot host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            binutils \
+            build-essential \
+            bzip2 \
+            cpio \
+            diffutils \
+            file \
+            findutils \
+            git \
+            gzip \
+            libncurses-dev \
+            patch \
+            perl \
+            python3 \
+            rsync \
+            sed \
+            tar \
+            unzip \
+            wget \
+            xz-utils \
+            zstd
+
+      - name: Prepare build directories
+        run: |
+          mkdir -p "$WORK/dl" "$WORK/ccache"
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORK }}/dl
+          key: br-dl-${{ hashFiles('build.sh', 'buildroot-external/configs/ralliart_rpi4.fragment', 'buildroot-external/package/**/*.mk', 'buildroot-external/package/**/*.hash') }}
+          restore-keys: |
+            br-dl-
+
+      - name: Cache Buildroot ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORK }}/ccache
+          key: br-ccache-${{ hashFiles('build.sh', 'buildroot-external/configs/ralliart_rpi4.fragment', 'buildroot-external/package/**/*.mk') }}-${{ github.sha }}
+          restore-keys: |
+            br-ccache-${{ hashFiles('build.sh', 'buildroot-external/configs/ralliart_rpi4.fragment', 'buildroot-external/package/**/*.mk') }}-
+            br-ccache-
+
+      - name: Configure Buildroot
+        env:
+          BR2_DL_DIR: ${{ env.WORK }}/dl
+          RHU_PASSWORD: ${{ secrets.RHU_PASSWORD }}
+        run: |
+          chmod +x build.sh tools/check-qml.sh
+          ./build.sh config
+          # CI-Caching fuer Downloads und ccache aktivieren
+          "$WORK/buildroot/utils/config" --file "$WORK/output/.config" \
+            --set-str BR2_DL_DIR "$WORK/dl" \
+            --enable BR2_CCACHE \
+            --set-str BR2_CCACHE_DIR "$WORK/ccache"
+          make -C "$WORK/output" olddefconfig
+
+      - name: Build SD card image
+        env:
+          BR2_DL_DIR: ${{ env.WORK }}/dl
+          BR2_CCACHE_DIR: ${{ env.WORK }}/ccache
+        run: |
+          ./build.sh all
+          ls -lh "$WORK/output/images/sdcard.img"
+
+      - name: Package release assets
+        id: pkg
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="build-${SHORT_SHA}"
+          BASE="ralliart-rpi4-${SHORT_SHA}"
+          STAGE="$WORK/release"
+
+          mkdir -p "$STAGE"
+          cp "$WORK/output/images/sdcard.img" "$STAGE/${BASE}.img"
+          xz -T0 -6 -k "$STAGE/${BASE}.img"
+
+          (
+            cd "$STAGE"
+            sha256sum "${BASE}.img" "${BASE}.img.xz" > SHA256SUMS.txt
+          )
+
+          ls -lh "$STAGE"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "base=${BASE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "stage=${STAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release with .img
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag }}"
+          BASE="${{ steps.pkg.outputs.base }}"
+          SHORT_SHA="${{ steps.pkg.outputs.short_sha }}"
+          STAGE="${{ steps.pkg.outputs.stage }}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          TITLE="RalliOS (${SHORT_SHA}) – ${COMMIT_MSG:0:72}"
+
+          cat > "$STAGE/NOTES.md" <<EOF
+          Automatischer RalliOS-Build fuer Raspberry Pi 4B.
+
+          - **Commit:** \`${GITHUB_SHA}\` (${COMMIT_MSG})
+          - **Branch:** \`${GITHUB_REF_NAME}\`
+          - **Dateien:**
+            - \`${BASE}.img\` – direktes SD-Karten-Image
+            - \`${BASE}.img.xz\` – komprimiertes Image (direkt mit Raspberry Pi Imager flashbar)
+            - \`SHA256SUMS.txt\` – Pruefsummen
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$STAGE/${BASE}.img" \
+              "$STAGE/${BASE}.img.xz" \
+              "$STAGE/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$STAGE/${BASE}.img" \
+              "$STAGE/${BASE}.img.xz" \
+              "$STAGE/SHA256SUMS.txt" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file "$STAGE/NOTES.md"
+          fi
