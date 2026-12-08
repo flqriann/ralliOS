@@ -1,8 +1,9 @@
 #!/bin/sh
 # Wählt die Soundkarte und erzeugt /run/ralliart/asound.conf
-# (dmix für mehrere gleichzeitige Streams + softvol "Master").
+# (dmix für mehrere gleichzeitige Streams, automatischer Stereo→4.0/5.1/7.1-Upmix
+# für Mehrkanal-USB-Soundkarten + softvol "Master").
 #
-# Auswahl über /data/ralliart/audio.conf (auch in der App unter Einstellungen → Audio):
+# Auswahl über /data/ralliart/audio.conf (auch in der App unter Service):
 #   AUDIO_CARD=auto | <Kartenname aus /proc/asound/cards, z. B. Device, Headphones>
 # auto: USB-Audio > I2S-DAC > Onboard-Klinke
 #
@@ -13,6 +14,7 @@
 CONF=/data/ralliart/audio.conf
 OUT=/run/ralliart/asound.conf
 LOCK=/run/ralliart/audio.lock
+HW_CTLS="Speaker PCM Headphone Digital Front Surround Center LFE Side"
 
 setting() {
 	val=""
@@ -29,6 +31,45 @@ setting() {
 card_id() {
 	# /proc/asound/cards: " 1 [Device         ]: USB-Audio - USB Audio Device"
 	grep -i "$1" /proc/asound/cards 2>/dev/null | head -n1 | sed -n 's/^ *[0-9]* \[\([^ ]*\) *\].*/\1/p'
+}
+
+card_num() {
+	# Kartennummer zu einer Karten-ID (oder direkt numerisch)
+	case "$1" in
+		''|*[!0-9]*)
+			sed -n "s/^ *\([0-9]*\) \[$1 *\].*/\1/p" /proc/asound/cards 2>/dev/null | head -n1
+			;;
+		*)
+			echo "$1"
+			;;
+	esac
+}
+
+# Höchste unterstützte Wiedergabe-Kanalzahl der USB-Karte ermitteln (8, 6, 4 oder 2)
+detect_channels() {
+	num=$(card_num "$1")
+	stream="/proc/asound/card${num}/stream0"
+	if [ -z "$num" ] || [ ! -r "$stream" ]; then
+		echo 2
+		return
+	fi
+	max=$(awk '
+		/^Playback:/ { pb=1; next }
+		/^Capture:/  { pb=0; next }
+		pb && /Channels:/ {
+			if ($2 + 0 > m) m = $2 + 0
+		}
+		END {
+			if (m >= 8) print 8
+			else if (m >= 6) print 6
+			else if (m >= 4) print 4
+			else print 2
+		}
+	' "$stream" 2>/dev/null)
+	case "$max" in
+		8|6|4|2) echo "$max" ;;
+		*) echo 2 ;;
+	esac
 }
 
 pick_card() {
@@ -70,17 +111,131 @@ start_keeper() {
 	echo $! > "$KEEPER_PID"
 }
 
-# hw_mute <karte> mute|unmute – schaltet die Ausgangsschalter der Karte selbst
+# hw_mute <karte> mute|unmute – schaltet nur die Wiedergabe-Ausgangsschalter der Karte
 hw_mute() {
-	for ctl in Speaker PCM Headphone Digital; do
-		amixer -q -c "$1" sset "$ctl" "$2" 2>/dev/null
+	for ctl in $HW_CTLS; do
+		amixer -q -c "$1" sset "$ctl" playback "$2" 2>/dev/null
 	done
 }
 
-write_conf_locked() {
+# Hardware-Wiedergabepegel auf 100 % setzen (Lautstärke läuft über softvol "Master").
+# Verhindert, dass Rear/Center/LFE/Side bei 5.1/7.1-USB-Karten leise oder stumm bleiben.
+hw_max_levels() {
+	for ctl in $HW_CTLS; do
+		amixer -q -c "$1" sset "$ctl" playback 100% 2>/dev/null
+	done
+}
+
+# Passende ttable-Zeilen aus der echten Channel map der USB-Karte erzeugen
+# (z. B. ICUSBAUDIO7D: "FL FR FC LFE SL SR SL SR" statt ALSA-Standard "FL FR RL RR FC LFE SL SR").
+build_ttable() {
+	num=$(card_num "$1")
+	ch="$2"
+	stream="/proc/asound/card${num}/stream0"
+	map=""
+	if [ -n "$num" ] && [ -r "$stream" ]; then
+		map=$(awk -v want="$ch" '
+			/^Playback:/ { pb=1; next }
+			/^Capture:/  { pb=0; next }
+			pb && /Channels:/ { cur = $2 + 0; next }
+			pb && cur == want && /Channel map:/ {
+				sub(/^.*Channel map:[[:space:]]*/, "")
+				print
+				exit
+			}
+		' "$stream" 2>/dev/null)
+	fi
+	if [ -n "$map" ]; then
+		idx=0
+		for pos in $map; do
+			case "$pos" in
+				FL|RL|SL|FLC|RLC)
+					printf '\tttable.0.%d 1\n' "$idx"
+					;;
+				FR|RR|SR|FRC|RRC)
+					printf '\tttable.1.%d 1\n' "$idx"
+					;;
+				FC|LFE|BC|TC|TFC|TBC|MONO)
+					printf '\tttable.0.%d 0.5\n\tttable.1.%d 0.5\n' "$idx" "$idx"
+					;;
+				*)
+					if [ $((idx % 2)) -eq 0 ]; then
+						printf '\tttable.0.%d 1\n' "$idx"
+					else
+						printf '\tttable.1.%d 1\n' "$idx"
+					fi
+					;;
+			esac
+			idx=$((idx + 1))
+			[ "$idx" -ge "$ch" ] && break
+		done
+		return
+	fi
+	# Fallback ohne Channel map (ALSA-Standardreihenfolge)
+	printf '\tttable.0.0 1\n\tttable.1.1 1\n\tttable.0.2 1\n\tttable.1.3 1\n'
+	if [ "$ch" -ge 6 ]; then
+		printf '\tttable.0.4 0.5\n\tttable.1.4 0.5\n\tttable.0.5 0.5\n\tttable.1.5 0.5\n'
+	fi
+	if [ "$ch" -ge 8 ]; then
+		printf '\tttable.0.6 1\n\tttable.1.7 1\n'
+	fi
+}
+
+write_asound_conf() {
 	CARD="$1"
-	stop_keeper
-	cat > "$OUT.tmp" <<EOF
+	CH="$2"
+	if [ "$CH" -ge 4 ]; then
+		# Mehrkanal-Karte (4.0 / 5.1 / 7.1): Stereo passend zur Channel map verteilen
+		{
+			cat <<EOF
+# automatisch erzeugt von /etc/init.d/S31audio – Karte: $CARD
+# Kanaele: $CH (Stereo-Upmix aktiv)
+pcm.ralliart_dmix {
+	type dmix
+	ipc_key 2048
+	ipc_perm 0666
+	slave {
+		pcm "hw:CARD=$CARD"
+		format S16_LE
+		rate 48000
+		channels $CH
+		period_size 1024
+		# 16384 Frames = 340 ms: Android Auto (WLAN) und Bluetooth liefern in
+		# Schüben – mit 85/170 ms gab es noch Aussetzer
+		buffer_size 16384
+	}
+}
+pcm.ralliart_upmix {
+	type route
+	slave {
+		pcm "ralliart_dmix"
+		channels $CH
+	}
+EOF
+			build_ttable "$CARD" "$CH"
+			cat <<EOF
+}
+pcm.ralliart_softvol {
+	type softvol
+	slave.pcm "ralliart_upmix"
+	control { name "Master"; card "$CARD" }
+	max_dB 0.0
+}
+pcm.!default {
+	type plug
+	slave {
+		pcm "ralliart_softvol"
+		channels 2
+	}
+}
+ctl.!default {
+	type hw
+	card "$CARD"
+}
+EOF
+		} > "$OUT.tmp"
+	else
+		cat > "$OUT.tmp" <<EOF
 # automatisch erzeugt von /etc/init.d/S31audio – Karte: $CARD
 pcm.ralliart_dmix {
 	type dmix
@@ -111,16 +266,39 @@ ctl.!default {
 	card "$CARD"
 }
 EOF
+	fi
 	chmod 0644 "$OUT.tmp"
 	mv "$OUT.tmp" "$OUT"
+}
+
+write_conf_locked() {
+	CARD="$1"
+	stop_keeper
 
 	# Gegen Knacken: Ausgang der Karte stumm, solange sie geöffnet wird
 	hw_mute "$CARD" mute
-	# softvol-Regler "Master" anlegen: Der Kernel sperrt einen neu angelegten
-	# Regler für alle außer dem Prozess, der ihn angelegt hat, solange dieser
-	# läuft. Deshalb einmal kurz abspielen (Prozess endet, Sperre fällt weg) –
-	# legt ihn der Dauer-Stille-Strom an, kann niemand die Lautstärke ändern.
-	aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero >/dev/null 2>&1
+
+	# Kanalzahl erkennen (z. B. 8 für 7.1-USB-Karte) und bei Bedarf sauber zurückfallen
+	MAX_CH=$(detect_channels "$CARD")
+	CH=2
+	case "$MAX_CH" in
+		8) try_list="8 6 4 2" ;;
+		6) try_list="6 4 2" ;;
+		4) try_list="4 2" ;;
+		*) try_list="2" ;;
+	esac
+	for try_ch in $try_list; do
+		write_asound_conf "$CARD" "$try_ch"
+		# softvol-Regler "Master" anlegen: Der Kernel sperrt einen neu angelegten
+		# Regler für alle außer dem Prozess, der ihn angelegt hat, solange dieser
+		# läuft. Deshalb einmal kurz abspielen (Prozess endet, Sperre fällt weg) –
+		# legt ihn der Dauer-Stille-Strom an, kann niemand die Lautstärke ändern.
+		if aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero >/dev/null 2>&1; then
+			CH="$try_ch"
+			break
+		fi
+	done
+
 	start_keeper
 	sleep 1
 	if [ -f /data/ralliart/asound.state ]; then
@@ -128,10 +306,11 @@ EOF
 	else
 		amixer -q sset Master 70% 2>/dev/null
 	fi
+	hw_max_levels "$CARD"
 	hw_mute "$CARD" mute
 	sleep 0.5
 	hw_mute "$CARD" unmute
-	echo "S31audio: Ausgabe über Karte $CARD" > /dev/kmsg
+	echo "S31audio: Ausgabe über Karte $CARD (${CH}ch)" > /dev/kmsg
 	# Signal an die App: jetzt darf der Verstärker an (gegen Einschaltknacken)
 	touch /run/ralliart/audio-ready
 }
@@ -146,7 +325,7 @@ write_conf() {
 }
 
 current_card() {
-	sed -n 's/^# automatisch.*Karte: //p' "$OUT" 2>/dev/null
+	sed -n 's/^# automatisch.*Karte: \([^ ]*\).*/\1/p' "$OUT" 2>/dev/null
 }
 
 start() {

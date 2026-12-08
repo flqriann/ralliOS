@@ -1,0 +1,33 @@
+#!/bin/sh
+# Schneller udev-Start:
+# 1. udevd starten
+# 2. Nur input/drm/hid sofort verarbeiten (~100 ms -> Touch, GPIO-Tasten, KMS bereit)
+# 3. Alle uebrigen Subsysteme (USB-Audio, WLAN, BT, Kamera) asynchron im Hintergrund,
+#    damit die grafische Oberflaeche ohne udevadm-settle-Pause sofort starten kann.
+
+DAEMON="udevd"
+UDEVD_ARGS="-d"
+[ -r "/etc/default/$DAEMON" ] && . "/etc/default/$DAEMON"
+
+case "$1" in
+	start)
+		[ -e /proc/sys/kernel/hotplug ] && printf '\000\000\000\000' > /proc/sys/kernel/hotplug
+		/sbin/udevd $UDEVD_ARGS || exit 1
+		udevadm trigger --type=devices --action=add \
+			--subsystem-match=input --subsystem-match=drm --subsystem-match=hid
+		udevadm settle --timeout=2 || true
+		(
+			udevadm trigger --type=subsystems --action=add
+			udevadm trigger --type=devices --action=add \
+				--subsystem-nomatch=input --subsystem-nomatch=drm --subsystem-nomatch=hid
+		) </dev/null >/dev/null 2>&1 &
+		;;
+	stop)
+		udevadm control --stop-exec-queue 2>/dev/null || true
+		killall udevd 2>/dev/null || true
+		;;
+	*)
+		echo "Usage: $0 {start|stop}"
+		exit 1
+		;;
+esac

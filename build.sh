@@ -69,9 +69,14 @@ do_push() {
 	# App + Dateien, die sich ohne Flashen tauschen lassen (Daten unter /data bleiben)
 	local files=(
 		usr/bin/ralliart-hu
+		usr/bin/ralliart-splash
 		usr/lib/gstreamer-1.0/libgstvideo4linux2.so
 		usr/libexec/ralliart/session
 		usr/libexec/ralliart/obexd-loop
+		etc/init.d/S00splash
+		etc/init.d/S07udev
+		etc/init.d/S08ralliart
+		etc/init.d/S22watchdog
 		etc/init.d/S31audio
 		etc/init.d/S42btaudio
 		etc/init.d/S43obex
@@ -95,7 +100,7 @@ do_push() {
 		trap cleanup EXIT
 		mount -o remount,rw /
 		rw=1
-		/etc/init.d/S32ralliart stop || true
+		/etc/init.d/S08ralliart stop || /etc/init.d/S32ralliart stop || true
 		/etc/init.d/S43obex stop || true
 		/etc/init.d/S42btaudio stop || true
 		tar -xf /tmp/rhu-push.tar -C /
@@ -106,7 +111,7 @@ do_push() {
 		/etc/init.d/S31audio apply
 		/etc/init.d/S42btaudio start
 		/etc/init.d/S43obex start
-		/etc/init.d/S32ralliart start
+		/etc/init.d/S08ralliart start
 	'"
 }
 

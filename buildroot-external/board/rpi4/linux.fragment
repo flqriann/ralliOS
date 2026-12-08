@@ -42,6 +42,20 @@ CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 CONFIG_NLS_UTF8=y
 
+# Grafik (VC4/V3D) fest einkompilieren: /dev/fb0 und /dev/dri/card* stehen direkt ab
+# Kernel-Start bereit – kein Warten auf udev, kein simplefb->vc4-HDMI-Abbruch (blaues Bild).
+CONFIG_SND=y
+CONFIG_SND_PCM=y
+CONFIG_SND_SOC=y
+CONFIG_CEC_CORE=y
+CONFIG_I2C_BRCMSTB=y
+CONFIG_DRM=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_DRM_VC4=y
+CONFIG_DRM_V3D=y
+# Kein simplefb-Handover und keine Kernel-Pinguine (Bootlogo zeichnet S00splash direkt)
+# CONFIG_FB_SIMPLE is not set
+# CONFIG_LOGO is not set
 # Keine Textkonsole auf dem Display (kein Cursor/Text zwischen Firmware und UI).
 # Diagnose über SSH oder die serielle Konsole.
 # CONFIG_FRAMEBUFFER_CONSOLE is not set

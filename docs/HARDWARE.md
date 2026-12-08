@@ -9,11 +9,11 @@ Jeder Eingang wird über einen Optokoppler entkoppelt.
 | ISO-Pin | Signal | Pi-GPIO (physischer Pin) | Richtung | Funktion in der Software |
 |---|---|---|---|---|
 | A4 | Dauerplus (Klemme 30) | – | Versorgung | 12 V → Selbsthaltung → 5-V-Wandler |
-| A7 | Zündung (Klemme 15) | GPIO17 (Pin 11) | Eingang | Abschalt-Countdown, Start der Selbsthaltung |
-| A3 | Rückfahrscheinwerfer | GPIO27 (Pin 13) | Eingang | Rückfahrkamera einblenden |
-| A6 | Beleuchtung (Klemme 58) | GPIO22 (Pin 15) | Eingang | Nachtmodus (UI + Android Auto), Helligkeit |
+| A7 | Zündung (Klemme 15) | GPIO22 (Pin 15) | Eingang | Abschalt-Countdown (20 s / konfigurierbar), Start der Selbsthaltung |
+| A3 | Rückfahrscheinwerfer | GPIO17 (Pin 11) | Eingang | Rückfahrkamera einblenden |
+| A6 | Beleuchtung (Klemme 58) | GPIO27 (Pin 13) | Eingang | Nachtmodus (UI + Android Auto), Helligkeit |
 | A5 | Remote / Automatikantenne | GPIO24 (Pin 18) | Ausgang | Verstärker an/aus |
-| – | POWER_HOLD | GPIO23 (Pin 16) | Ausgang | hält die Stromversorgung bis Linux aus ist |
+| – | POWER_HOLD | GPIO26 (Pin 37) | Ausgang | hält die Stromversorgung bis Linux aus ist |
 | A8 | Masse (Klemme 31) | GND (Pin 6/9/14/20) | – | gemeinsame Masse |
 | B1–B8 | Lautsprecher | – | – | vom 4-Kanal-Verstärker |
 

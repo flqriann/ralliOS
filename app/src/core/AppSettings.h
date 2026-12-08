@@ -52,7 +52,7 @@ public:
     int volume = 60;
     QString eqGains = QStringLiteral("0,0,0,0,0,0,0,0,0,0");
     QString eqPreset = QStringLiteral("Flat");
-    int shutdownDelay = 10;
+    int shutdownDelay = 20;
     QString aaResolution = QStringLiteral("1280x720");
     int aaDpi = 140;
     bool aaWireless = true;

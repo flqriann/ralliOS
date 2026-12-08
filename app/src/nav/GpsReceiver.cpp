@@ -85,8 +85,11 @@ GpsReceiver::GpsReceiver(QObject *parent)
     connect(m_watchdog, &QTimer::timeout, this, [this] { setFix(false); });
 
 #ifdef Q_OS_UNIX
-    tryOpen();
-    m_retry->start();
+    // Progressiv nach dem ersten UI-Frame öffnen
+    QTimer::singleShot(450, this, [this] {
+        tryOpen();
+        m_retry->start();
+    });
 #endif
 }
 

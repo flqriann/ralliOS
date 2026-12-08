@@ -1,6 +1,6 @@
 #!/bin/sh
-# Startet die Ralliart-Oberflaeche so frueh wie moeglich.
-# Bluetooth/WLAN starten danach; die App erkennt sie dynamisch.
+# Startet die Ralliart-Oberflaeche so frueh wie moeglich (direkt nach Splash, /data, D-Bus und Touch-udev).
+# Audio, Bluetooth, WLAN, SSH und Systemdienste starten danach progressiv im Hintergrund.
 
 PIDFILE=/run/ralliart-session.pid
 

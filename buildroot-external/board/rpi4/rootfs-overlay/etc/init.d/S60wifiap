@@ -62,7 +62,7 @@ start() {
 	chmod 0755 /run/ralliart
 
 	i=0
-	while [ $i -lt 30 ]; do
+	while [ $i -lt 80 ]; do
 		[ -e "/sys/class/net/$IFACE" ] && break
 		sleep 0.1
 		i=$((i + 1))

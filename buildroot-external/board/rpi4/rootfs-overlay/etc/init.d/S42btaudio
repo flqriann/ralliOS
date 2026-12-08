@@ -22,7 +22,7 @@ stop_pidfile() {
 start() {
 	# Controller hochfahren (Onboard-BT haengt per serdev an hci_uart)
 	i=0
-	while [ $i -lt 30 ]; do
+	while [ $i -lt 80 ]; do
 		[ -e /sys/class/bluetooth/hci0 ] && break
 		sleep 0.1
 		i=$((i + 1))

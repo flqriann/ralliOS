@@ -1,0 +1,14 @@
+#!/bin/sh
+# Zeichnet das Ralliart-Logo sofort beim Linux-Start auf /dev/fb0 (<15 ms),
+# damit das Display direkt Bild hat und nicht in den blauen Energiesparmodus geht.
+
+case "$1" in
+	start)
+		[ -x /usr/bin/ralliart-splash ] && /usr/bin/ralliart-splash
+		;;
+	stop)
+		[ -x /usr/bin/ralliart-splash ] && /usr/bin/ralliart-splash --clear
+		;;
+	restart) ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

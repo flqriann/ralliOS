@@ -1,12 +1,14 @@
 import QtQuick
 
-// Startanimation (~1,1 s): Streifen schießen nacheinander herein, ein roter
-// Lichtstreif zieht durch, der Schriftzug zieht sich zusammen.
-// "revealing" kommt schon beim Ausblenden, damit die Startseite parallel einblendet.
+// Startanimation:
+// - Am Pi (Vollbild): S00splash zeigt das identische /// RALLIART-Logo bereits ab
+//   Kernel-Start auf /dev/fb0 -> hier nahtlos übernehmen und weich auf die Startseite blenden.
+// - Am Desktop (--windowed): komplette Einflug-Animation.
 // Nur Typen aus Qt 6.8 verwenden (Pi-Image)! Kein "Shear" (erst ab Qt 6.9).
 Rectangle {
     id: root
     color: Theme.bg
+    readonly property bool handoff: Qt.platform.os === "linux" && Qt.application.arguments.indexOf("--windowed") < 0
     signal revealing()
     signal finished()
 
@@ -32,11 +34,11 @@ Rectangle {
                     // Schrägstellung per Matrix (Scherung in x-Richtung)
                     transform: [
                         Matrix4x4 { matrix: Qt.matrix4x4(1, -0.55, 0, 26, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) },
-                        Translate { id: fly; x: -260 }
+                        Translate { id: fly; x: root.handoff ? 0 : -260 }
                     ]
-                    opacity: 0
+                    opacity: root.handoff ? 1 : 0
                     SequentialAnimation {
-                        running: true
+                        running: !root.handoff
                         PauseAnimation { duration: 40 + stripe.index * 55 }
                         ParallelAnimation {
                             NumberAnimation { target: fly; property: "x"; to: 0; duration: 340; easing.type: Easing.OutQuint }
@@ -57,12 +59,12 @@ Rectangle {
             font.pixelSize: 50
             font.bold: true
             font.italic: true
-            font.letterSpacing: 22
-            opacity: 0
+            font.letterSpacing: root.handoff ? 3 : 22
+            opacity: root.handoff ? 1 : 0
         }
     }
 
-    // Lichtstreif, der einmal über den Schriftzug wischt
+    // Lichtstreif, der einmal über den Schriftzug wischt (nur Desktop-Animation)
     Rectangle {
         id: sweep
         width: 120; height: 140
@@ -78,8 +80,18 @@ Rectangle {
         }
     }
 
+    // Nahtloser Übergang vom frühen Boot-Logo (S00splash) auf dem Pi
     SequentialAnimation {
-        running: true
+        running: root.handoff
+        PauseAnimation { duration: 120 }
+        ScriptAction { script: root.revealing() }
+        NumberAnimation { target: root; property: "opacity"; to: 0; duration: 320; easing.type: Easing.InCubic }
+        ScriptAction { script: root.finished() }
+    }
+
+    // Komplette Animation am Desktop
+    SequentialAnimation {
+        running: !root.handoff
         PauseAnimation { duration: 200 }
         ParallelAnimation {
             NumberAnimation { target: word; property: "opacity"; to: 1; duration: 300; easing.type: Easing.OutCubic }

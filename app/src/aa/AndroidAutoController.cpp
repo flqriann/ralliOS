@@ -23,6 +23,8 @@
 #include <vector>
 
 #include <libusb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <aasdk/Messenger/Cryptor.hpp>
 #include <aasdk/Messenger/MessageInStream.hpp>
@@ -185,8 +187,19 @@ bool AndroidAutoController::Private::init()
     const auto bindAddr = readWirelessBindAddress();
     auto tryBind = [&](const boost::asio::ip::address &addr) -> bool {
         try {
-            acceptor = std::make_unique<boost::asio::ip::tcp::acceptor>(
-                *io, boost::asio::ip::tcp::endpoint(addr, kWirelessPort));
+            const boost::asio::ip::tcp::endpoint ep(addr, kWirelessPort);
+            auto acc = std::make_unique<boost::asio::ip::tcp::acceptor>(*io);
+            acc->open(ep.protocol());
+            acc->set_option(boost::asio::socket_base::reuse_address(true));
+#ifdef IP_FREEBIND
+            // S08ralliart startet vor S60wifiap -> 192.168.50.1 darf schon gebunden werden,
+            // bevor wlan0 seine IP bekommen hat (bleibt trotzdem strikt auf diese IP begrenzt).
+            const int one = 1;
+            ::setsockopt(acc->native_handle(), IPPROTO_IP, IP_FREEBIND, &one, sizeof(one));
+#endif
+            acc->bind(ep);
+            acc->listen();
+            acceptor = std::move(acc);
             qInfo("AA: TCP-Server auf %s:%u", addr.to_string().c_str(), kWirelessPort);
             return true;
         } catch (const std::exception &e) {
@@ -486,31 +499,36 @@ AndroidAutoController::AndroidAutoController(AppSettings *settings, QObject *par
         d->autoStartAndroidAuto = m_settings->autoStartAndroidAuto;
     });
 
-    if (!d->init())
-        return;
-
+    // Progressiver Start: libusb, Worker-Threads und Wireless-Bootstrap erst nach
+    // dem ersten gerenderten UI-Frame hochfahren (schnellerer Start der Oberfläche).
+    QTimer::singleShot(350, this, [this] {
+        if (d->shuttingDown || !d->init())
+            return;
 #ifdef RHU_HAVE_WIRELESS_AA
-    if (settings->aaWireless) {
-        auto *wireless = new WirelessBootstrap(kWirelessPort, this);
-        m_bootstrap = wireless;
-        wireless->setDeviceFilter([this](const QString &device) { return !m_wirelessFilter || m_wirelessFilter(device); });
-        connect(wireless, &WirelessBootstrap::deviceStarted, this, [this](const QString &device) {
-            m_wirelessDevice = device;
-        });
-        connect(wireless, &WirelessBootstrap::statusChanged, this, [this](const QString &text) {
-            if (m_state == Waiting)
-                postState(Waiting, text);
-        });
-        // BlueZ startet evtl. erst nach der UI -> einige Versuche
-        auto *retry = new QTimer(this);
-        retry->setInterval(2000);
-        connect(retry, &QTimer::timeout, this, [this, wireless, retry] {
-            if (wireless->start() || ++d->wirelessRetryAttempts > 15)
-                retry->deleteLater();
-        });
-        retry->start();
-    }
+        if (m_settings->aaWireless) {
+            auto *wireless = new WirelessBootstrap(kWirelessPort, this);
+            m_bootstrap = wireless;
+            wireless->setDeviceFilter([this](const QString &device) { return !m_wirelessFilter || m_wirelessFilter(device); });
+            connect(wireless, &WirelessBootstrap::deviceStarted, this, [this](const QString &device) {
+                m_wirelessDevice = device;
+            });
+            connect(wireless, &WirelessBootstrap::statusChanged, this, [this](const QString &text) {
+                if (m_state == Waiting)
+                    postState(Waiting, text);
+            });
+            // BlueZ startet evtl. erst nach der UI -> einige Versuche
+            if (!wireless->start()) {
+                auto *retry = new QTimer(this);
+                retry->setInterval(2000);
+                connect(retry, &QTimer::timeout, this, [this, wireless, retry] {
+                    if (wireless->start() || ++d->wirelessRetryAttempts > 15)
+                        retry->deleteLater();
+                });
+                retry->start();
+            }
+        }
 #endif
+    });
 }
 
 AndroidAutoController::~AndroidAutoController()

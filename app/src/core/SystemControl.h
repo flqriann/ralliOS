@@ -24,6 +24,10 @@ class SystemControl : public QObject
     Q_PROPERTY(bool simulated READ simulated CONSTANT)
     // IPv4-Adresse am LAN (eth0) für SSH, leer ohne Kabel
     Q_PROPERTY(QString lanAddress READ lanAddress NOTIFY lanAddressChanged)
+    // Eigenes Pi-WLAN (S60wifiap) für Wireless AA & SSH im Auto
+    Q_PROPERTY(QString wifiApSsid READ wifiApSsid NOTIFY wifiApChanged)
+    Q_PROPERTY(QString wifiApPassphrase READ wifiApPassphrase NOTIFY wifiApChanged)
+    Q_PROPERTY(QString wifiApIp READ wifiApIp NOTIFY wifiApChanged)
     // false, solange die Uhr offensichtlich nicht gestellt ist (Jahr < 2024)
     Q_PROPERTY(bool clockValid READ clockValid NOTIFY clockChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
@@ -42,6 +46,9 @@ public:
     double cpuTemperature() const { return m_cpuTemp; }
     bool simulated() const { return m_simulated; }
     QString lanAddress() const { return m_lanAddress; }
+    QString wifiApSsid() const { return m_wifiApSsid; }
+    QString wifiApPassphrase() const { return m_wifiApPassphrase; }
+    QString wifiApIp() const { return m_wifiApIp; }
     bool clockValid() const;
     QString version() const { return QStringLiteral(RHU_VERSION); }
 
@@ -67,6 +74,7 @@ signals:
     void shutdownChanged();
     void cpuTemperatureChanged();
     void lanAddressChanged();
+    void wifiApChanged();
     void clockChanged();
     void aboutToPowerOff();
     void poweringOffChanged();
@@ -80,6 +88,7 @@ private:
     void tickShutdown();
     void readCpuTemperature();
     void readLanAddress();
+    void readWifiApInfo();
     void saveClock();
     void writeRtc();
     void finalPowerAction(const QString &command);
@@ -98,6 +107,9 @@ private:
     double m_cpuTemp = 0.0;
     QString m_backlightPath;
     QString m_lanAddress;
+    QString m_wifiApSsid;
+    QString m_wifiApPassphrase;
+    QString m_wifiApIp = QStringLiteral("192.168.50.1");
     int m_backlightMax = 255;
     qint64 m_lastBacklightRaw = -1;
     QTimer m_shutdownTimer;

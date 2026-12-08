@@ -254,7 +254,9 @@ bool VolumeControl::openMixer()
     m_switches.clear();
     // nur Ausgänge – "Mic"/"Line" haben auch Playback-Schalter (Mithören), die müssen aus bleiben
     static const QStringList outputs = {QStringLiteral("Speaker"), QStringLiteral("PCM"), QStringLiteral("Headphone"),
-                                        QStringLiteral("Master"), QStringLiteral("Digital"), QStringLiteral("Front")};
+                                        QStringLiteral("Master"), QStringLiteral("Digital"), QStringLiteral("Front"),
+                                        QStringLiteral("Surround"), QStringLiteral("Center"), QStringLiteral("LFE"),
+                                        QStringLiteral("Side")};
     for (snd_mixer_elem_t *e = snd_mixer_first_elem(mixer); e; e = snd_mixer_elem_next(e))
         if (snd_mixer_selem_has_playback_switch(e) && outputs.contains(QString::fromLatin1(snd_mixer_selem_get_name(e))))
             m_switches.append(e);

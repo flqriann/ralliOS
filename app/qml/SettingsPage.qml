@@ -208,53 +208,9 @@ Flickable {
             revealDelay: 240
             visible: !root.onlyDisplay
             title: qsTr("System")
-            Row {
-                id: powerRow
-                property string confirmAction: ""
-                Timer { id: powerConfirmReset; interval: 3000; onTriggered: powerRow.confirmAction = "" }
-                Connections {
-                    target: root
-                    function onActiveChanged() {
-                        if (!root.active) {
-                            powerConfirmReset.stop()
-                            powerRow.confirmAction = ""
-                        }
-                    }
-                }
-                spacing: 12
-                PillButton {
-                    text: powerRow.confirmAction === "reboot" ? qsTr("Sicher?") : qsTr("Neustart")
-                    primary: powerRow.confirmAction === "reboot"
-                    onClicked: {
-                        if (powerRow.confirmAction === "reboot") {
-                            powerConfirmReset.stop()
-                            powerRow.confirmAction = ""
-                            System.reboot()
-                        } else {
-                            powerRow.confirmAction = "reboot"
-                            powerConfirmReset.restart()
-                        }
-                    }
-                }
-                PillButton {
-                    text: powerRow.confirmAction === "poweroff" ? qsTr("Sicher?") : qsTr("Ausschalten")
-                    iconName: "power"
-                    primary: powerRow.confirmAction === "poweroff"
-                    onClicked: {
-                        if (powerRow.confirmAction === "poweroff") {
-                            powerConfirmReset.stop()
-                            powerRow.confirmAction = ""
-                            System.powerOff()
-                        } else {
-                            powerRow.confirmAction = "poweroff"
-                            powerConfirmReset.restart()
-                        }
-                    }
-                }
-            }
             Item {
                 width: parent.width
-                height: 36
+                height: 48
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: "RalliOS " + System.version
@@ -352,9 +308,71 @@ Flickable {
                 font.family: Theme.ui; font.pixelSize: 17
             }
             Text {
+                visible: System.wifiApSsid !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: qsTr("WLAN: %1 · PW: %2 · ssh ralliart@%3")
+                          .arg(System.wifiApSsid)
+                          .arg(System.wifiApPassphrase)
+                          .arg(System.wifiApIp)
+                color: Theme.dim
+                font.family: Theme.ui; font.pixelSize: 17
+            }
+            Text {
                 text: "CPU " + System.cpuTemperature.toFixed(0) + " °C"
                 color: Theme.faint
                 font.family: Theme.ui; font.pixelSize: 16
+                bottomPadding: 10
+            }
+            Row {
+                id: powerRow
+                property string confirmAction: ""
+                Timer { id: powerConfirmReset; interval: 3000; onTriggered: powerRow.confirmAction = "" }
+                Connections {
+                    target: root
+                    function onActiveChanged() {
+                        if (!root.active) {
+                            powerConfirmReset.stop()
+                            powerRow.confirmAction = ""
+                        }
+                    }
+                    function onServiceUnlockedChanged() {
+                        if (!root.serviceUnlocked) {
+                            powerConfirmReset.stop()
+                            powerRow.confirmAction = ""
+                        }
+                    }
+                }
+                spacing: 12
+                PillButton {
+                    text: powerRow.confirmAction === "reboot" ? qsTr("Sicher?") : qsTr("Neustart")
+                    primary: powerRow.confirmAction === "reboot"
+                    onClicked: {
+                        if (powerRow.confirmAction === "reboot") {
+                            powerConfirmReset.stop()
+                            powerRow.confirmAction = ""
+                            System.reboot()
+                        } else {
+                            powerRow.confirmAction = "reboot"
+                            powerConfirmReset.restart()
+                        }
+                    }
+                }
+                PillButton {
+                    text: powerRow.confirmAction === "poweroff" ? qsTr("Sicher?") : qsTr("Ausschalten")
+                    iconName: "power"
+                    primary: powerRow.confirmAction === "poweroff"
+                    onClicked: {
+                        if (powerRow.confirmAction === "poweroff") {
+                            powerConfirmReset.stop()
+                            powerRow.confirmAction = ""
+                            System.powerOff()
+                        } else {
+                            powerRow.confirmAction = "poweroff"
+                            powerConfirmReset.restart()
+                        }
+                    }
+                }
             }
         }
     }

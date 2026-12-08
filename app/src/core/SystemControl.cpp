@@ -75,9 +75,11 @@ SystemControl::SystemControl(AppSettings *settings, QObject *parent)
     m_tempTimer.setInterval(5000);
     connect(&m_tempTimer, &QTimer::timeout, this, &SystemControl::readCpuTemperature);
     connect(&m_tempTimer, &QTimer::timeout, this, &SystemControl::readLanAddress);
+    connect(&m_tempTimer, &QTimer::timeout, this, &SystemControl::readWifiApInfo);
     m_tempTimer.start();
     readCpuTemperature();
     readLanAddress();
+    readWifiApInfo();
 
     // Uhrzeit regelmäßig sichern (Wiederherstellung beim Start: S11clock) und
     // erkennen, wann sie gültig wird (NTP, RTC, von Hand) – in den ersten 15 s
@@ -326,6 +328,10 @@ void SystemControl::executePowerAction(const QString &command)
 #ifdef Q_OS_LINUX
     ::sync();
     if (!m_simulated && QFile::exists(command)) {
+        // Boot-Logo im Framebuffer vor dem Beenden von Qt schwarz leeren,
+        // damit nach DRM-Freigabe nicht wieder das statische Startlogo erscheint.
+        if (QFile::exists(QStringLiteral("/usr/bin/ralliart-splash")))
+            QProcess::execute(QStringLiteral("/usr/bin/ralliart-splash"), {QStringLiteral("--clear")});
         if (QProcess::startDetached(command, {})) {
             // Exit-Code 0: die Session-Schleife startet die App nicht neu
             QCoreApplication::exit(0);
@@ -372,6 +378,51 @@ void SystemControl::readLanAddress()
     if (address != m_lanAddress) {
         m_lanAddress = address;
         emit lanAddressChanged();
+    }
+}
+
+void SystemControl::readWifiApInfo()
+{
+    QString ssid;
+    QString pass;
+    QString ip = QStringLiteral("192.168.50.1");
+
+    auto parseFile = [&](const QString &path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        while (!f.atEnd()) {
+            const QString line = QString::fromUtf8(f.readLine()).trimmed();
+            if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+                continue;
+            const qsizetype eq = line.indexOf(QLatin1Char('='));
+            if (eq <= 0)
+                continue;
+            const QString key = line.left(eq).trimmed();
+            QString val = line.mid(eq + 1).trimmed();
+            if (val.size() >= 2
+                && ((val.startsWith(QLatin1Char('"')) && val.endsWith(QLatin1Char('"')))
+                    || (val.startsWith(QLatin1Char('\'')) && val.endsWith(QLatin1Char('\''))))) {
+                val = val.mid(1, val.size() - 2);
+            }
+            if (key == QLatin1String("SSID"))
+                ssid = val;
+            else if (key == QLatin1String("PASSPHRASE"))
+                pass = val;
+            else if (key == QLatin1String("IP") && !val.isEmpty())
+                ip = val;
+        }
+        return !ssid.isEmpty();
+    };
+
+    if (!parseFile(QStringLiteral("/run/ralliart/wifi-ap.env")))
+        parseFile(AppSettings::dataDir() + QStringLiteral("/wifi-ap.conf"));
+
+    if (ssid != m_wifiApSsid || pass != m_wifiApPassphrase || ip != m_wifiApIp) {
+        m_wifiApSsid = ssid;
+        m_wifiApPassphrase = pass;
+        m_wifiApIp = ip;
+        emit wifiApChanged();
     }
 }
 

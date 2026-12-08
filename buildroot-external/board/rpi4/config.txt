@@ -46,21 +46,21 @@ dtoverlay=i2c-rtc,ds3231
 # ---- UART-Konsole (Debug, GPIO14/15) ----------------------------------------
 enable_uart=1
 
-# ---- Fahrzeug-Signale (ueber Optokoppler, aktiv LOW) -------------------------
+# ---- Fahrzeug-Signale (interner Pull-up, aktiv LOW) --------------------------
 # Tastencodes werden von der App per evdev gelesen (src/core/GpioInputs.cpp).
-# Zuendung / Klemme 15  -> GPIO17 -> KEY_PROG1 (148)
-dtoverlay=gpio-key,gpio=17,active_low=1,gpio_pull=up,label=ignition,keycode=148
-# Rueckfahrlicht / ISO A3 -> GPIO27 -> KEY_PROG2 (149)
-dtoverlay=gpio-key,gpio=27,active_low=1,gpio_pull=up,label=reverse,keycode=149
-# Beleuchtung / Klemme 58 -> GPIO22 -> KEY_PROG3 (202)
-dtoverlay=gpio-key,gpio=22,active_low=1,gpio_pull=up,label=lights,keycode=202
+# Zuendung / Klemme 15    -> GPIO22 -> KEY_PROG1 (148), LOW = Zuendung an
+dtoverlay=gpio-key,gpio=22,active_low=1,gpio_pull=up,label=ignition,keycode=148
+# Rueckfahrkamera         -> GPIO17 -> KEY_PROG2 (149), LOW = Rueckwaertsgang
+dtoverlay=gpio-key,gpio=17,active_low=1,gpio_pull=up,label=reverse,keycode=149
+# Beleuchtung / Klemme 58 -> GPIO27 -> KEY_PROG3 (202), LOW = Licht an
+dtoverlay=gpio-key,gpio=27,active_low=1,gpio_pull=up,label=lights,keycode=202
 
 # ---- Ausgaenge ---------------------------------------------------------------
-# GPIO23 = POWER_HOLD: High solange Linux laeuft, Low nach dem Herunterfahren.
-# Haelt die Selbsthaltung der Stromversorgung (siehe docs/HARDWARE.md).
-gpio=23=op,dh
-dtoverlay=gpio-poweroff,gpiopin=23,active_low=1
 # GPIO24 = Remote-Ausgang (ISO A5) fuer Verstaerker. Steuerung ueber
 # /sys/class/leds/amp-remote/brightness. Beim Start AUS – die App schaltet ihn
 # erst ein, wenn die Soundkarte bereit ist (kein Einschaltknacken).
 dtoverlay=gpio-led,gpio=24,label=amp-remote
+# GPIO26 = POWER_HOLD: High solange Linux laeuft, Low nach dem Herunterfahren.
+# Haelt die Selbsthaltung der Stromversorgung (siehe docs/HARDWARE.md).
+gpio=26=op,dh
+dtoverlay=gpio-poweroff,gpiopin=26,active_low=1

@@ -3,8 +3,12 @@
 # Ausgabe der App: /run/ralliart/app.log, letzter Absturz: /data/ralliart/last-crash.log
 
 export XDG_RUNTIME_DIR=/run/ralliart
+export XDG_CACHE_HOME=/data/ralliart/cache
+export MESA_SHADER_CACHE_DIR=/data/ralliart/cache/mesa
 export RHU_DATA_DIR=/data/ralliart
 export HOME=/data/ralliart
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
 
 # Qt: Vollbild direkt auf KMS/DRM, ohne X11/Wayland
 export QT_QPA_PLATFORM=eglfs
@@ -19,7 +23,7 @@ export QML_DISABLE_DISK_CACHE=1
 # GStreamer-Plugin-Registry persistent halten (sonst Plugin-Scan bei jedem Start)
 export GST_REGISTRY=/data/ralliart/gst-registry.bin
 
-mkdir -p "$XDG_RUNTIME_DIR" "$RHU_DATA_DIR"
+mkdir -p "$XDG_RUNTIME_DIR" "$RHU_DATA_DIR" "$MESA_SHADER_CACHE_DIR"
 chmod 0755 "$XDG_RUNTIME_DIR"
 
 # Auf den Display-Controller warten (vc4 wird per udev als Modul geladen).

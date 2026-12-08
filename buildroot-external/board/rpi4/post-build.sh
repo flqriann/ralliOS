@@ -16,10 +16,30 @@ mkdir -p "${TARGET_DIR}/var/lib/bluetooth"
 rm -rf "${TARGET_DIR}/etc/dropbear"
 ln -sfn /data/dropbear "${TARGET_DIR}/etc/dropbear"
 
-# Init-Skripte von Paketen, die wir durch eigene ersetzen
+# Init-Skripte von Paketen, die wir durch eigene ersetzen oder hinter den UI-Start (S08ralliart) schieben
 rm -f "${TARGET_DIR}"/etc/init.d/S80dnsmasq
+rm -f "${TARGET_DIR}"/etc/init.d/S10udev
+rm -f "${TARGET_DIR}"/etc/init.d/S32ralliart
+rm -f "${TARGET_DIR}"/etc/init.d/S02watchdog
 for f in "${TARGET_DIR}"/etc/init.d/S*bluealsa*; do
 	[ -e "$f" ] && rm -f "$f"
+done
+# System-D-Bus direkt vor S08ralliart starten (~30 ms)
+if [ -f "${TARGET_DIR}/etc/init.d/S30dbus-daemon" ]; then
+	mv -f "${TARGET_DIR}/etc/init.d/S30dbus-daemon" "${TARGET_DIR}/etc/init.d/S06dbus-daemon"
+fi
+# Nicht-kritische Systemdienste hinter den UI-Start (S08ralliart) verschieben -> schnelleres erstes Bild
+for pair in \
+	"S01seedrng:S20seedrng" \
+	"S01syslogd:S20syslogd" \
+	"S02klogd:S21klogd" \
+	"S02sysctl:S21sysctl" \
+	"S05avahi-setup.sh:S25avahi-setup.sh"; do
+	src="${pair%%:*}"
+	dst="${pair#*:}"
+	if [ -f "${TARGET_DIR}/etc/init.d/${src}" ]; then
+		mv -f "${TARGET_DIR}/etc/init.d/${src}" "${TARGET_DIR}/etc/init.d/${dst}"
+	fi
 done
 # Netzwerk: lo per ifupdown, eth0 per DHCP im Hintergrund (S41ethdhcp).
 

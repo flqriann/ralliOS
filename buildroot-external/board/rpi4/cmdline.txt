@@ -1,1 +1,1 @@
-root=/dev/mmcblk0p2 rootfstype=ext4 rootwait ro fsck.mode=skip console=serial0,115200 quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0
+root=/dev/mmcblk0p2 rootfstype=ext4 rootwait ro fsck.mode=skip console=serial0,115200 video=HDMI-A-1:1024x600M-32@60D quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0

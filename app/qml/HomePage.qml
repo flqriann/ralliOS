@@ -39,12 +39,20 @@ Item {
         delay: 0
         onClicked: root.open(root.showAA ? "aa" : "nav")
 
-        // Karte (folgt der Position); bei Android Auto ohne eigene Route: AA
+        // Karte erst kurz nach dem ersten Bild progressiv laden (schnellerer UI-Start)
+        property bool mapReady: false
+        Timer {
+            interval: 250
+            running: root.active && !navTile.mapReady
+            onTriggered: navTile.mapReady = true
+        }
         Loader {
             id: tileMapLoader
             anchors.fill: parent
             anchors.margins: 1
-            active: root.visible && !root.showAA
+            active: root.visible && !root.showAA && navTile.mapReady
+            opacity: status === Loader.Ready ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.normal; easing.type: Easing.OutCubic } }
             sourceComponent: NavMap {
                 active: root.active
                 interactive: false
