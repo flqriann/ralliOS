@@ -30,7 +30,7 @@ Ralliart-Look (Schwarz/Grau/Rot), **Offline-Navigation** und **Android Auto**
 | Audio | ALSA `dmix` + `softvol` „Master“, Auto-Wahl USB-DAC > I²S > Klinke, dynamisches Mehrkanal-/7.1-Upmixing (z. B. C-Media CM6206 / `ICUSBAUDIO7D`) | fertig, auf Pi 4B getestet |
 | Equalizer | 10 Bänder ±12 dB + Vorgaben, wirkt auf Android Auto und Bluetooth-Musik | fertig |
 | Bluetooth | BlueZ: Kopplung, AVRCP-Titel/Position/Steuerung, A2DP über App/EQ, HFP über `bluez-alsa`, Auto-Reconnect beim Start | fertig |
-| Telefonliste | Pro Handy wählbar: Telefon, Musik, Android Auto (CarPlay wird erkannt, ist aber ohne Apple-Lizenzchip nicht möglich) | fertig |
+| Telefonie (ohne AA) | HFP-Freisprechen über `bluez-alsa` RFCOMM: Annehmen, Auflegen, Wählfeld, Wahlwiederholung, PBAP-Kontakte & Anrufliste; Standard „Ton & Mikro am Handy“ (umschaltbar auf Auto) | fertig |
 | Rückfahrkamera | UVC-Kamera, automatisch über Rückfahrlicht-Signal (GPIO 17), Sicherheitshinweis | fertig |
 | Zündung / Strom / Licht | GPIO 22 Zündung (20 s Nachlauf), GPIO 27 Licht/Klemme 58 → Nachtmodus, GPIO 24 Amp-Remote (verzögert), GPIO 26 `gpio-poweroff`-Selbsthaltung | fertig |
 | Lenkradtasten | Medien-/Lautstärketasten (USB-HID) → lokal bzw. an Android Auto | Basis da |
@@ -172,8 +172,6 @@ und GStreamer-Cache liegen auf der `/data`-Partition.
 
 * **Mikrofon für Android Auto** (Google Assistant, Telefonie über AA):
   `MicrophoneAudioChannel` + ALSA-Capture noch zu ergänzen.
-* **Telefonie ohne AA** (Anrufliste, Annehmen per Touch): `bluez-alsa` spielt den
-  HFP-Ton bereits ab; direkte Anrufsteuerung bräuchte oFono.
 * **Zero-Copy-Video** (DMA-BUF statt RGB-Kopie) für 1080p; 720p läuft mit der aktuellen
   Kopie problemlos.
 * Bluetooth-Onboard-Chip und WLAN-AP teilen sich die Antenne; bei Aussetzern im

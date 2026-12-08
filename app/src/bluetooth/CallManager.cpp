@@ -2,13 +2,16 @@
 
 #include "core/AppSettings.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QPair>
 #include <QSaveFile>
+#include <QSet>
 #include <QSocketNotifier>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -67,6 +70,74 @@ QString numberKey(const QString &number)
         if (c.isDigit())
             digits.append(c);
     return digits.right(9);
+}
+
+QString digitsOnly(const QString &number)
+{
+    QString digits;
+    for (const QChar c : number)
+        if (c.isDigit())
+            digits.append(c);
+    return digits;
+}
+
+QString sanitizeDialNumber(const QString &number)
+{
+    QString out;
+    out.reserve(number.size());
+    for (const QChar c : number) {
+        if (c.isDigit() || c == QLatin1Char('*') || c == QLatin1Char('#')
+            || (c == QLatin1Char('+') && out.isEmpty())) {
+            out.append(c);
+        }
+    }
+    return out;
+}
+
+QString decodeQuotedPrintable(const QString &raw)
+{
+    QByteArray out;
+    const QByteArray in = raw.toLatin1();
+    out.reserve(in.size());
+    for (int i = 0; i < in.size(); ++i) {
+        if (in[i] == '=' && i + 2 < in.size()) {
+            bool ok = false;
+            const int byte = in.mid(i + 1, 2).toInt(&ok, 16);
+            if (ok) {
+                out.append(char(byte));
+                i += 2;
+                continue;
+            }
+        }
+        out.append(in[i]);
+    }
+    return QString::fromUtf8(out);
+}
+
+QString decodeVcardValue(const QString &header, const QString &raw)
+{
+    QString v = header.contains(QLatin1String("QUOTED-PRINTABLE"), Qt::CaseInsensitive)
+                    ? decodeQuotedPrintable(raw)
+                    : raw;
+    v.replace(QStringLiteral("\\,"), QStringLiteral(","))
+        .replace(QStringLiteral("\\;"), QStringLiteral(";"))
+        .replace(QStringLiteral("\\n"), QStringLiteral(" "))
+        .replace(QStringLiteral("\\\\"), QStringLiteral("\\"));
+    return v.trimmed();
+}
+
+QString formatCallTime(const QString &raw)
+{
+    const QString cleaned = raw.trimmed().left(15);
+    const QDateTime dt = QDateTime::fromString(cleaned, QStringLiteral("yyyyMMdd'T'HHmmss"));
+    if (!dt.isValid())
+        return QString();
+    const QDate today = QDate::currentDate();
+    if (dt.date() == today)
+        return QStringLiteral("Heute, ") + dt.toString(QStringLiteral("HH:mm"));
+    if (dt.date() == today.addDays(-1))
+        return QStringLiteral("Gestern, ") + dt.toString(QStringLiteral("HH:mm"));
+    return dt.toString(QStringLiteral("dd.MM., HH:mm"));
 }
 
 #ifdef RHU_HAVE_BLUEZ
@@ -161,6 +232,11 @@ CallManager::CallManager(AppSettings *settings, QObject *parent)
     , m_settings(settings)
 {
     m_audioOnPhone = m_settings->property("callAudioOnPhone").toBool();
+    connect(m_settings, &AppSettings::changed, this, [this] {
+        const bool want = m_settings->property("callAudioOnPhone").toBool();
+        if (want != m_audioOnPhone)
+            setAudioOnPhone(want);
+    });
 
     m_durationTimer.setInterval(1000);
     connect(&m_durationTimer, &QTimer::timeout, this, &CallManager::durationChanged);
@@ -307,10 +383,10 @@ void CallManager::openRfcomm(const QString &path, const QString &address)
         qInfo("Telefon: Freisprechen mit %s", qPrintable(address));
         sendAt("AT+CLIP=1");   // Rufnummer bei RING mitsenden
         requestCallList();     // läuft schon ein Gespräch?
-        loadContacts(address);
-        QTimer::singleShot(4000, this, [this, address] {
+        loadPhonebookCache(address);
+        QTimer::singleShot(3000, this, [this, address] {
             if (m_address == address)
-                fetchContacts(address);
+                fetchPhonebook(address);
         });
         emit changed();
     });
@@ -339,6 +415,8 @@ void CallManager::closeRfcomm()
     m_clcc.clear();
     m_buffer.clear();
     m_rfcommPath.clear();
+    m_address.clear();
+    m_phoneName.clear();
     m_clccPending = false;
     if (!m_demo && m_state != QLatin1String("idle"))
         setState(QStringLiteral("idle"), QString(), QString());
@@ -526,6 +604,17 @@ void CallManager::setState(const QString &state, const QString &number, const QS
 {
     const QString previous = m_state;
     if (state == QLatin1String("idle")) {
+        const bool hadCall = previous != QLatin1String("idle") && !m_lastCallNumber.isEmpty();
+        const QString finishedNumber = m_lastCallNumber;
+        const QString finishedName = m_lastCallName;
+        const QString finishedDir = (m_lastCallDirection == QLatin1String("incoming") && !m_lastCallWasActive)
+                                        ? QStringLiteral("missed")
+                                        : (m_lastCallDirection.isEmpty() ? QStringLiteral("outgoing") : m_lastCallDirection);
+        m_lastCallNumber.clear();
+        m_lastCallName.clear();
+        m_lastCallDirection.clear();
+        m_lastCallWasActive = false;
+
         m_number.clear();
         m_name.clear();
         m_clipName.clear();
@@ -533,18 +622,45 @@ void CallManager::setState(const QString &state, const QString &number, const QS
         m_durationTimer.stop();
         m_pollTimer.stop();
         m_audioTimer.stop();
+
+        if (hadCall) {
+            recordLocalCall(finishedNumber, finishedName, finishedDir);
+            const QString addr = m_address;
+            if (!m_demo && !addr.isEmpty()) {
+                QTimer::singleShot(2500, this, [this, addr] {
+                    if (m_address == addr && m_state == QLatin1String("idle") && !m_contactsBusy)
+                        fetchPhonebook(addr);
+                });
+            }
+        }
     } else {
         m_number = number;
         const QString known = lookupName(number);
         m_name = !known.isEmpty() ? known : clipName;
-        if (state == QLatin1String("active") && !m_activeSince.isValid()) {
-            m_activeSince.start();
-            m_durationTimer.start();
+        if (!m_number.isEmpty())
+            m_lastCallNumber = m_number;
+        if (!m_name.isEmpty())
+            m_lastCallName = m_name;
+        if (m_lastCallDirection.isEmpty()) {
+            if (state == QLatin1String("incoming"))
+                m_lastCallDirection = QStringLiteral("incoming");
+            else if (state == QLatin1String("dialing") || state == QLatin1String("alerting"))
+                m_lastCallDirection = QStringLiteral("outgoing");
+        }
+        if (state == QLatin1String("active")) {
+            m_lastCallWasActive = true;
+            if (!m_activeSince.isValid()) {
+                m_activeSince.start();
+                m_durationTimer.start();
+            }
         }
         if (!m_demo)
             m_pollTimer.start();
-        if (state != QLatin1String("incoming") && m_audioOnPhone)
+        if (state != QLatin1String("incoming") && m_audioOnPhone) {
             m_audioTimer.start();
+            if (previous == QLatin1String("idle") || previous == QLatin1String("incoming"))
+                scheduleAudioEnforce();
+        }
     }
     m_state = state;
     if (previous != state)
@@ -554,6 +670,47 @@ void CallManager::setState(const QString &state, const QString &number, const QS
 }
 
 // ---- Bedienung -----------------------------------------------------------------------
+void CallManager::dial(const QString &number)
+{
+    const QString clean = sanitizeDialNumber(number);
+    if (clean.isEmpty())
+        return;
+    if (m_demo) {
+        m_lastCallDirection = QStringLiteral("outgoing");
+        setState(QStringLiteral("dialing"), clean, QString());
+        QTimer::singleShot(900, this, [this, clean] {
+            if (m_state == QLatin1String("dialing") && m_number == clean)
+                setState(QStringLiteral("alerting"), clean, QString());
+        });
+        return;
+    }
+    if (m_fd < 0)
+        return;
+    m_lastCallDirection = QStringLiteral("outgoing");
+    m_lastCallNumber = clean;
+    m_lastCallName = lookupName(clean);
+    sendAt("ATD" + clean.toLatin1() + ";");
+    if (m_audioOnPhone)
+        scheduleAudioEnforce();
+    QTimer::singleShot(400, this, &CallManager::requestCallList);
+}
+
+void CallManager::redial()
+{
+    if (m_demo) {
+        if (!m_historyEntries.isEmpty())
+            dial(m_historyEntries.first().number);
+        return;
+    }
+    if (m_fd < 0)
+        return;
+    m_lastCallDirection = QStringLiteral("outgoing");
+    sendAt("AT+BLDN");
+    if (m_audioOnPhone)
+        scheduleAudioEnforce();
+    QTimer::singleShot(400, this, &CallManager::requestCallList);
+}
+
 void CallManager::answer()
 {
     if (m_demo) {
@@ -561,6 +718,8 @@ void CallManager::answer()
         return;
     }
     sendAt("ATA");
+    if (m_audioOnPhone)
+        scheduleAudioEnforce();
     QTimer::singleShot(400, this, &CallManager::requestCallList);
 }
 
@@ -568,7 +727,6 @@ void CallManager::hangup()
 {
     if (m_demo) {
         setState(QStringLiteral("idle"), QString(), QString());
-        QTimer::singleShot(8000, this, &CallManager::startDemo);
         return;
     }
     sendAt("AT+CHUP");
@@ -587,16 +745,24 @@ void CallManager::setAudioOnPhone(bool onPhone)
     if (m_audioOnPhone == onPhone)
         return;
     m_audioOnPhone = onPhone;
-    m_settings->setProperty("callAudioOnPhone", onPhone);
+    if (m_settings->property("callAudioOnPhone").toBool() != onPhone)
+        m_settings->setProperty("callAudioOnPhone", onPhone);
     if (onPhone) {
         if (m_state != QLatin1String("idle") && m_state != QLatin1String("incoming"))
             m_audioTimer.start();
-        enforceAudioRoute();
+        scheduleAudioEnforce();
     } else {
         m_audioTimer.stop();
         sendAt("AT+BCC");   // Handy soll die Sprachverbindung zum Auto aufbauen
     }
     emit changed();
+}
+
+void CallManager::scheduleAudioEnforce()
+{
+    enforceAudioRoute();
+    QTimer::singleShot(250, this, &CallManager::enforceAudioRoute);
+    QTimer::singleShot(700, this, &CallManager::enforceAudioRoute);
 }
 
 void CallManager::enforceAudioRoute()
@@ -609,22 +775,71 @@ void CallManager::enforceAudioRoute()
 #endif
 }
 
-// ---- Kontakte (PBAP) ---------------------------------------------------------------
+// ---- Kontakte & Anrufliste (PBAP) --------------------------------------------------
 QString CallManager::lookupName(const QString &number) const
 {
     const QString key = numberKey(number);
     return key.size() >= 6 ? m_contacts.value(key) : QString();
 }
 
-void CallManager::loadContacts(const QString &address)
+QString CallManager::lookupContactName(const QString &number) const
+{
+    return lookupName(number);
+}
+
+QVariantList CallManager::searchContacts(const QString &query) const
+{
+    const QString q = query.trimmed().toLower();
+    if (q.isEmpty())
+        return m_contactsModel;
+    const QString qDigits = digitsOnly(q);
+    QVariantList out;
+    out.reserve(qMin(100, m_contactEntries.size()));
+    for (const ContactEntry &e : m_contactEntries) {
+        const bool matchName = e.searchName.contains(q);
+        const bool matchNum = !qDigits.isEmpty() && e.searchDigits.contains(qDigits);
+        if (matchName || matchNum) {
+            out.append(QVariantMap{
+                {QStringLiteral("name"), e.name},
+                {QStringLiteral("number"), e.number},
+            });
+            if (out.size() >= 100)
+                break;
+        }
+    }
+    return out;
+}
+
+void CallManager::refreshPhonebook()
+{
+    if (m_demo || m_address.isEmpty() || m_contactsBusy)
+        return;
+    fetchPhonebook(m_address);
+}
+
+void CallManager::loadPhonebookCache(const QString &address)
 {
     if (m_contactsFor == address)
         return;
     m_contacts.clear();
+    m_contactEntries.clear();
+    m_contactsModel.clear();
+    m_historyEntries.clear();
+    m_historyModel.clear();
     m_contactsFor = address;
-    QFile f(AppSettings::dataDir() + QStringLiteral("/contacts-") + QString(address).remove(QLatin1Char(':')) + QStringLiteral(".vcf"));
-    if (f.open(QIODevice::ReadOnly))
-        parseVcards(f.read(kMaxVcardBytes));
+
+    const QString suffix = QString(address).remove(QLatin1Char(':')) + QStringLiteral(".vcf");
+    QFile cf(AppSettings::dataDir() + QStringLiteral("/contacts-") + suffix);
+    if (cf.open(QIODevice::ReadOnly))
+        parseVcards(cf.read(kMaxVcardBytes));
+    else
+        emit contactsChanged();
+
+    QFile hf(AppSettings::dataDir() + QStringLiteral("/history-") + suffix);
+    if (hf.open(QIODevice::ReadOnly))
+        parseHistoryVcards(hf.read(kMaxVcardBytes));
+    else
+        emit historyChanged();
 }
 
 void CallManager::finishPbap()
@@ -643,16 +858,20 @@ void CallManager::finishPbap()
         QFile::remove(m_pbapTmpFile);
         m_pbapTmpFile.clear();
     }
-    m_contactsBusy = false;
+    if (m_contactsBusy) {
+        m_contactsBusy = false;
+        emit syncChanged();
+    }
 }
 
-void CallManager::fetchContacts(const QString &address)
+void CallManager::fetchPhonebook(const QString &address)
 {
 #ifdef RHU_HAVE_BLUEZ
     QDBusConnection bus = obexBus();
     if (m_contactsBusy || !bus.isConnected())
         return;
     m_contactsBusy = true;
+    emit syncChanged();
     QDBusMessage msg = QDBusMessage::createMethodCall(kObex, QStringLiteral("/org/bluez/obex"),
                                                       QStringLiteral("org.bluez.obex.Client1"), QStringLiteral("CreateSession"));
     msg << address << QVariantMap{{QStringLiteral("Target"), QStringLiteral("pbap")}};
@@ -667,97 +886,114 @@ void CallManager::fetchContacts(const QString &address)
         }
         const QString session = reply.value().path();
         m_pbapSession = session;
-        const QString pbap = QStringLiteral("org.bluez.obex.PhonebookAccess1");
+        pullPbapFolder(session, address, QStringLiteral("pb"), true);
+    });
+#else
+    Q_UNUSED(address)
+#endif
+}
 
-        QDBusMessage select = QDBusMessage::createMethodCall(kObex, session, pbap, QStringLiteral("Select"));
-        select << QStringLiteral("int") << QStringLiteral("pb");
-        auto *selWatcher = new QDBusPendingCallWatcher(obexBus().asyncCall(select, 10000), this);
-        connect(selWatcher, &QDBusPendingCallWatcher::finished, this, [this, selWatcher, session, pbap, address] {
-            selWatcher->deleteLater();
-            QDBusPendingReply<void> selReply = *selWatcher;
-            if (selReply.isError()) {
-                qWarning("Telefon: Adressbuch-Auswahl fehlgeschlagen: %s", qPrintable(selReply.error().message()));
-                finishPbap();
+void CallManager::pullPbapFolder(const QString &session, const QString &address, const QString &folder, bool thenHistory)
+{
+#ifdef RHU_HAVE_BLUEZ
+    const QString pbap = QStringLiteral("org.bluez.obex.PhonebookAccess1");
+    const bool isHistory = (folder == QLatin1String("cch"));
+    auto nextOrFinish = [this, session, address, thenHistory] {
+        if (thenHistory && m_pbapSession == session && m_address == address)
+            pullPbapFolder(session, address, QStringLiteral("cch"), false);
+        else
+            finishPbap();
+    };
+
+    QDBusMessage select = QDBusMessage::createMethodCall(kObex, session, pbap, QStringLiteral("Select"));
+    select << QStringLiteral("int") << folder;
+    auto *selWatcher = new QDBusPendingCallWatcher(obexBus().asyncCall(select, 10000), this);
+    connect(selWatcher, &QDBusPendingCallWatcher::finished, this, [this, selWatcher, session, pbap, address, folder, isHistory, nextOrFinish] {
+        selWatcher->deleteLater();
+        QDBusPendingReply<void> selReply = *selWatcher;
+        if (selReply.isError()) {
+            qWarning("Telefon: PBAP-Ordner '%s' fehlgeschlagen: %s",
+                     qPrintable(folder), qPrintable(selReply.error().message()));
+            nextOrFinish();
+            return;
+        }
+        const QString tmp = isHistory ? QStringLiteral("/run/ralliart/history.vcf")
+                                      : QStringLiteral("/run/ralliart/contacts.vcf");
+        QFile::remove(tmp);
+        m_pbapTmpFile = tmp;
+
+        QVariantMap filter{{QStringLiteral("Format"), QStringLiteral("vcard30")}};
+        if (isHistory) {
+            filter.insert(QStringLiteral("Fields"),
+                          QStringList{QStringLiteral("FN"), QStringLiteral("N"), QStringLiteral("TEL"),
+                                      QStringLiteral("X-IRMC-CALL-DATETIME")});
+            filter.insert(QStringLiteral("MaxListCount"), QVariant::fromValue<quint16>(40));
+        } else {
+            filter.insert(QStringLiteral("Fields"),
+                          QStringList{QStringLiteral("FN"), QStringLiteral("N"), QStringLiteral("TEL")});
+        }
+        QDBusMessage pull = QDBusMessage::createMethodCall(kObex, session, pbap, QStringLiteral("PullAll"));
+        pull << tmp << filter;
+        auto *pullWatcher = new QDBusPendingCallWatcher(obexBus().asyncCall(pull, 10000), this);
+        connect(pullWatcher, &QDBusPendingCallWatcher::finished, this, [this, pullWatcher, tmp, address, isHistory, nextOrFinish] {
+            pullWatcher->deleteLater();
+            const QDBusMessage started = pullWatcher->reply();
+            if (started.type() != QDBusMessage::ReplyMessage || started.arguments().isEmpty()) {
+                qWarning("Telefon: PBAP PullAll fehlgeschlagen: %s", qPrintable(started.errorMessage()));
+                nextOrFinish();
                 return;
             }
-            const QString tmp = QStringLiteral("/run/ralliart/contacts.vcf");
-            QFile::remove(tmp);
-            m_pbapTmpFile = tmp;
-            QDBusMessage pull = QDBusMessage::createMethodCall(kObex, session, pbap, QStringLiteral("PullAll"));
-            pull << tmp << QVariantMap{{QStringLiteral("Format"), QStringLiteral("vcard30")},
-                                       {QStringLiteral("Fields"), QStringList{QStringLiteral("FN"), QStringLiteral("N"), QStringLiteral("TEL")}}};
-            auto *pullWatcher = new QDBusPendingCallWatcher(obexBus().asyncCall(pull, 10000), this);
-            connect(pullWatcher, &QDBusPendingCallWatcher::finished, this, [this, pullWatcher, tmp, address] {
-                pullWatcher->deleteLater();
-                const QDBusMessage started = pullWatcher->reply();
-                if (started.type() != QDBusMessage::ReplyMessage || started.arguments().isEmpty()) {
-                    qWarning("Telefon: Kontakte laden fehlgeschlagen: %s", qPrintable(started.errorMessage()));
-                    finishPbap();
+            const QString transfer = started.arguments().constFirst().value<QDBusObjectPath>().path();
+            auto tries = std::make_shared<int>(0);
+            auto pollStep = std::make_shared<std::function<void()>>();
+            std::weak_ptr<std::function<void()>> weakPoll = pollStep;
+            *pollStep = [this, transfer, tmp, address, isHistory, tries, weakPoll, nextOrFinish] {
+                auto keepAlive = weakPoll.lock();
+                if (!keepAlive)
                     return;
-                }
-                const QString transfer = started.arguments().constFirst().value<QDBusObjectPath>().path();
-                auto tries = std::make_shared<int>(0);
-                auto pollStep = std::make_shared<std::function<void()>>();
-                std::weak_ptr<std::function<void()>> weakPoll = pollStep;
-                *pollStep = [this, transfer, tmp, address, tries, weakPoll] {
-                    auto keepAlive = weakPoll.lock();
-                    if (!keepAlive)
+                QDBusMessage get = QDBusMessage::createMethodCall(kObex, transfer, kPropsIf, QStringLiteral("Get"));
+                get << QStringLiteral("org.bluez.obex.Transfer1") << QStringLiteral("Status");
+                auto *tw = new QDBusPendingCallWatcher(obexBus().asyncCall(get, 2000), this);
+                connect(tw, &QDBusPendingCallWatcher::finished, this, [this, tw, tmp, address, isHistory, tries, keepAlive, nextOrFinish] {
+                    tw->deleteLater();
+                    QDBusPendingReply<QDBusVariant> r = *tw;
+                    bool done = false;
+                    bool failed = false;
+                    if (r.isError()) {
+                        if (r.error().name() == QLatin1String("org.freedesktop.DBus.Error.UnknownObject")) {
+                            QFile check(tmp);
+                            if (check.open(QIODevice::ReadOnly)) {
+                                const QByteArray preview = check.read(kMaxVcardBytes);
+                                if (!preview.isEmpty() && preview.contains("BEGIN:VCARD") && preview.contains("END:VCARD"))
+                                    done = true;
+                            }
+                        }
+                        if (!done)
+                            failed = true;
+                    } else {
+                        const QString status = r.value().variant().toString();
+                        if (status == QLatin1String("complete"))
+                            done = true;
+                        else if (status == QLatin1String("error"))
+                            failed = true;
+                    }
+
+                    if (!done && !failed && ++*tries < 150) {
+                        QTimer::singleShot(400, this, [keepAlive] { (*keepAlive)(); });
                         return;
-                    QDBusMessage get = QDBusMessage::createMethodCall(kObex, transfer, kPropsIf, QStringLiteral("Get"));
-                    get << QStringLiteral("org.bluez.obex.Transfer1") << QStringLiteral("Status");
-                    auto *tw = new QDBusPendingCallWatcher(obexBus().asyncCall(get, 2000), this);
-                    connect(tw, &QDBusPendingCallWatcher::finished, this, [this, tw, tmp, address, tries, keepAlive] {
-                        tw->deleteLater();
-                        QDBusPendingReply<QDBusVariant> r = *tw;
-                        bool done = false;
-                        bool failed = false;
-                        if (r.isError()) {
-                            // Transfer-Objekt verschwindet nach Abschluss -> nur bei UnknownObject + vollständiger vCard akzeptieren
-                            if (r.error().name() == QLatin1String("org.freedesktop.DBus.Error.UnknownObject")) {
-                                QFile check(tmp);
-                                if (check.open(QIODevice::ReadOnly)) {
-                                    const QByteArray preview = check.read(kMaxVcardBytes);
-                                    if (!preview.isEmpty() && preview.contains("BEGIN:VCARD") && preview.contains("END:VCARD"))
-                                        done = true;
-                                }
-                            }
-                            if (!done)
-                                failed = true;
-                        } else {
-                            const QString status = r.value().variant().toString();
-                            if (status == QLatin1String("complete"))
-                                done = true;
-                            else if (status == QLatin1String("error"))
-                                failed = true;
-                        }
+                    }
 
-                        if (!done && !failed && ++*tries < 150) {
-                            QTimer::singleShot(400, this, [keepAlive] { (*keepAlive)(); });
-                            return;
-                        }
+                    QByteArray data;
+                    if (done) {
+                        QFile f(tmp);
+                        if (f.open(QIODevice::ReadOnly))
+                            data = f.read(kMaxVcardBytes);
+                    }
+                    QFile::remove(tmp);
 
-                        QByteArray data;
-                        if (done) {
-                            QFile f(tmp);
-                            if (f.open(QIODevice::ReadOnly))
-                                data = f.read(kMaxVcardBytes);
-                        }
-                        finishPbap();
-
-                        // Cache niemals mit leerer oder abgebrochener Datei überschreiben
-                        if (!done || data.isEmpty() || !data.contains("BEGIN:VCARD") || !data.contains("END:VCARD"))
-                            return;
-
-                        if (m_contactsFor == address) {
-                            m_contacts.clear();
-                            parseVcards(data);
-                            qInfo("Telefon: %lld Nummern aus dem Adressbuch", qlonglong(m_contacts.size()));
-                            if (!m_number.isEmpty() && m_name.isEmpty()) {
-                                m_name = lookupName(m_number);
-                                emit changed();
-                            }
-                        }
-                        const QString cache = AppSettings::dataDir() + QStringLiteral("/contacts-")
+                    if (done && !data.isEmpty() && data.contains("BEGIN:VCARD") && data.contains("END:VCARD")) {
+                        const QString prefix = isHistory ? QStringLiteral("/history-") : QStringLiteral("/contacts-");
+                        const QString cache = AppSettings::dataDir() + prefix
                                               + QString(address).remove(QLatin1Char(':')) + QStringLiteral(".vcf");
                         QSaveFile out(cache);
                         if (out.open(QIODevice::WriteOnly)) {
@@ -766,27 +1002,48 @@ void CallManager::fetchContacts(const QString &address)
                             else
                                 out.cancelWriting();
                         }
-                    });
-                };
-                QTimer::singleShot(400, this, [pollStep] { (*pollStep)(); });
-            });
+                        if (m_contactsFor == address) {
+                            if (isHistory) {
+                                parseHistoryVcards(data);
+                                qInfo("Telefon: %lld Einträge in der Anrufliste", qlonglong(m_historyEntries.size()));
+                            } else {
+                                parseVcards(data);
+                                qInfo("Telefon: %lld Kontakte aus dem Adressbuch", qlonglong(m_contactEntries.size()));
+                                if (!m_number.isEmpty() && m_name.isEmpty()) {
+                                    m_name = lookupName(m_number);
+                                    emit changed();
+                                }
+                            }
+                        }
+                    }
+                    nextOrFinish();
+                });
+            };
+            QTimer::singleShot(400, this, [pollStep] { (*pollStep)(); });
         });
     });
 #else
-    Q_UNUSED(address)
+    Q_UNUSED(session) Q_UNUSED(address) Q_UNUSED(folder) Q_UNUSED(thenHistory)
 #endif
 }
 
 void CallManager::parseVcards(const QByteArray &data)
 {
-    // vCard 3.0, gefaltete Zeilen (Fortsetzung beginnt mit Leerzeichen oder Tab) zusammenführen
+    m_contacts.clear();
+    m_contactEntries.clear();
+
+    // vCard 2.1/3.0: gefaltete Zeilen & Quoted-Printable-Weichumbrüche zusammenführen
     QString text = QString::fromUtf8(data);
-    text.replace(QStringLiteral("\r\n "), QString())
+    text.replace(QStringLiteral("=\r\n"), QString())
+        .replace(QStringLiteral("=\n"), QString())
+        .replace(QStringLiteral("\r\n "), QString())
         .replace(QStringLiteral("\n "), QString())
         .replace(QStringLiteral("\r\n\t"), QString())
         .replace(QStringLiteral("\n\t"), QString());
+
     QString name;
     QStringList numbers;
+    QSet<QString> seen;
     const QStringList lines = text.split(QLatin1Char('\n'));
     for (QString line : lines) {
         line = line.trimmed();
@@ -804,23 +1061,150 @@ void CallManager::parseVcards(const QByteArray &data)
             name.clear();
             numbers.clear();
         } else if (prop == QLatin1String("FN")) {
-            name = value.trimmed();
+            name = decodeVcardValue(header, value);
         } else if (prop == QLatin1String("N") && name.isEmpty()) {
-            // N:Nachname;Vorname;...
-            const QStringList n = value.split(QLatin1Char(';'));
+            const QStringList n = decodeVcardValue(header, value).split(QLatin1Char(';'));
             name = (n.value(1) + QLatin1Char(' ') + n.value(0)).trimmed();
         } else if (prop == QLatin1String("TEL")) {
-            numbers << value;
+            const QString num = value.trimmed();
+            if (!num.isEmpty())
+                numbers << num;
         } else if (prop == QLatin1String("END") && value.trimmed().compare(QLatin1String("VCARD"), Qt::CaseInsensitive) == 0) {
             if (!name.isEmpty()) {
                 for (const QString &n : std::as_const(numbers)) {
                     const QString key = numberKey(n);
+                    const QString clean = sanitizeDialNumber(n);
+                    if (clean.isEmpty())
+                        continue;
                     if (key.size() >= 6)
                         m_contacts.insert(key, name);
+                    const QString dedup = name.toLower() + QLatin1Char('|') + (key.isEmpty() ? clean : key);
+                    if (!seen.contains(dedup)) {
+                        seen.insert(dedup);
+                        m_contactEntries.append({name, n, key, name.toLower(), digitsOnly(n)});
+                    }
                 }
             }
         }
     }
+
+    std::sort(m_contactEntries.begin(), m_contactEntries.end(), [](const ContactEntry &a, const ContactEntry &b) {
+        const int cmp = QString::localeAwareCompare(a.name, b.name);
+        return cmp != 0 ? cmp < 0 : a.number < b.number;
+    });
+    rebuildContactsModel();
+
+    // Namen in bereits geladener Anrufliste ggf. nachschlagen
+    bool historyUpdated = false;
+    for (HistoryEntry &h : m_historyEntries) {
+        if (h.name.isEmpty() && !h.number.isEmpty()) {
+            const QString resolved = lookupName(h.number);
+            if (!resolved.isEmpty()) {
+                h.name = resolved;
+                historyUpdated = true;
+            }
+        }
+    }
+    if (historyUpdated)
+        rebuildHistoryModel();
+}
+
+void CallManager::parseHistoryVcards(const QByteArray &data)
+{
+    m_historyEntries.clear();
+
+    QString text = QString::fromUtf8(data);
+    text.replace(QStringLiteral("=\r\n"), QString())
+        .replace(QStringLiteral("=\n"), QString())
+        .replace(QStringLiteral("\r\n "), QString())
+        .replace(QStringLiteral("\n "), QString())
+        .replace(QStringLiteral("\r\n\t"), QString())
+        .replace(QStringLiteral("\n\t"), QString());
+
+    QString name, number, direction, timeText;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        line = line.trimmed();
+        const int colon = line.indexOf(QLatin1Char(':'));
+        if (colon <= 0)
+            continue;
+        const QString header = line.left(colon);
+        const int semi = header.indexOf(QLatin1Char(';'));
+        const QString field = (semi >= 0 ? header.left(semi) : header).trimmed().toUpper();
+        const int dot = field.lastIndexOf(QLatin1Char('.'));
+        const QString prop = dot >= 0 ? field.mid(dot + 1) : field;
+        const QString value = line.mid(colon + 1);
+
+        if (prop == QLatin1String("BEGIN") && value.trimmed().compare(QLatin1String("VCARD"), Qt::CaseInsensitive) == 0) {
+            name.clear();
+            number.clear();
+            direction = QStringLiteral("incoming");
+            timeText.clear();
+        } else if (prop == QLatin1String("FN")) {
+            name = decodeVcardValue(header, value);
+        } else if (prop == QLatin1String("N") && name.isEmpty()) {
+            const QStringList n = decodeVcardValue(header, value).split(QLatin1Char(';'));
+            name = (n.value(1) + QLatin1Char(' ') + n.value(0)).trimmed();
+        } else if (prop == QLatin1String("TEL") && number.isEmpty()) {
+            number = value.trimmed();
+        } else if (prop == QLatin1String("X-IRMC-CALL-DATETIME")) {
+            const QString upperHdr = header.toUpper();
+            if (upperHdr.contains(QLatin1String("MISSED")))
+                direction = QStringLiteral("missed");
+            else if (upperHdr.contains(QLatin1String("DIALED")))
+                direction = QStringLiteral("outgoing");
+            else if (upperHdr.contains(QLatin1String("RECEIVED")))
+                direction = QStringLiteral("incoming");
+            timeText = formatCallTime(value);
+        } else if (prop == QLatin1String("END") && value.trimmed().compare(QLatin1String("VCARD"), Qt::CaseInsensitive) == 0) {
+            if (number.isEmpty() && name.isEmpty())
+                continue;
+            if (name.isEmpty() && !number.isEmpty())
+                name = lookupName(number);
+            m_historyEntries.append({name, number, direction, timeText});
+            if (m_historyEntries.size() >= 40)
+                break;
+        }
+    }
+    rebuildHistoryModel();
+}
+
+void CallManager::rebuildContactsModel()
+{
+    m_contactsModel.clear();
+    m_contactsModel.reserve(m_contactEntries.size());
+    for (const ContactEntry &e : std::as_const(m_contactEntries)) {
+        m_contactsModel.append(QVariantMap{
+            {QStringLiteral("name"), e.name},
+            {QStringLiteral("number"), e.number},
+        });
+    }
+    emit contactsChanged();
+}
+
+void CallManager::rebuildHistoryModel()
+{
+    m_historyModel.clear();
+    m_historyModel.reserve(m_historyEntries.size());
+    for (const HistoryEntry &h : std::as_const(m_historyEntries)) {
+        m_historyModel.append(QVariantMap{
+            {QStringLiteral("name"), h.name},
+            {QStringLiteral("number"), h.number},
+            {QStringLiteral("direction"), h.direction},
+            {QStringLiteral("timeText"), h.timeText},
+        });
+    }
+    emit historyChanged();
+}
+
+void CallManager::recordLocalCall(const QString &number, const QString &name, const QString &direction)
+{
+    const QString resolved = name.isEmpty() ? lookupName(number) : name;
+    const QString timeStr = QStringLiteral("Heute, ") + QTime::currentTime().toString(QStringLiteral("HH:mm"));
+    m_historyEntries.prepend({resolved, number, direction, timeStr});
+    if (m_historyEntries.size() > 40)
+        m_historyEntries.resize(40);
+    rebuildHistoryModel();
 }
 
 // ---- Desktop-Demo ------------------------------------------------------------------------
@@ -828,10 +1212,34 @@ void CallManager::startDemo()
 {
     m_demo = true;
     m_phoneName = QStringLiteral("Pixel 8");
+    const QList<QPair<QString, QString>> demoContacts = {
+        {QStringLiteral("Anna Bauer"), QStringLiteral("+43 664 5512098")},
+        {QStringLiteral("Lukas Berger"), QStringLiteral("+43 676 8120345")},
+        {QStringLiteral("Patrik Gruber"), QStringLiteral("+43 660 1234567")},
+        {QStringLiteral("Werkstatt Huber"), QStringLiteral("+43 732 601234")},
+    };
+    m_contacts.clear();
+    m_contactEntries.clear();
+    for (const auto &c : demoContacts) {
+        const QString key = numberKey(c.second);
+        m_contacts.insert(key, c.first);
+        m_contactEntries.append({c.first, c.second, key, c.first.toLower(), digitsOnly(c.second)});
+    }
+    rebuildContactsModel();
+
+    m_historyEntries = {
+        {QStringLiteral("Patrik Gruber"), QStringLiteral("+43 660 1234567"), QStringLiteral("missed"), QStringLiteral("Heute, 18:42")},
+        {QStringLiteral("Anna Bauer"), QStringLiteral("+43 664 5512098"), QStringLiteral("outgoing"), QStringLiteral("Heute, 14:15")},
+        {QStringLiteral("Werkstatt Huber"), QStringLiteral("+43 732 601234"), QStringLiteral("incoming"), QStringLiteral("Gestern, 16:08")},
+    };
+    rebuildHistoryModel();
     emit changed();
+
+    if (qEnvironmentVariableIntValue("RHU_CALL_DEMO_NO_RING") == 1)
+        return;
+
     QTimer::singleShot(qEnvironmentVariableIsSet("RHU_CALL_DEMO_DELAY") ? qEnvironmentVariableIntValue("RHU_CALL_DEMO_DELAY") : 3000,
                        this, [this] {
-        m_contacts.insert(numberKey(QStringLiteral("+43 660 1234567")), QStringLiteral("Patrik Gruber"));
         // RHU_CALL_DEMO_OUT=1: ausgehender Anruf (klingelt beim anderen)
         if (qEnvironmentVariableIntValue("RHU_CALL_DEMO_OUT") == 1) {
             setState(QStringLiteral("alerting"), QStringLiteral("+43 660 1234567"), QString());

@@ -137,6 +137,15 @@ Flickable {
                 checked: Settings.navVoice
                 onToggled: (c) => Settings.navVoice = c
             }
+            Choice {
+                label: qsTr("Telefon-Audio")
+                current: Settings.callAudioOnPhone
+                options: [
+                    { label: qsTr("Handy"), value: true },
+                    { label: qsTr("Auto"), value: false },
+                ]
+                onChosen: (v) => Settings.callAudioOnPhone = v
+            }
         }
 
         // ---- Android Auto ------------------------------------------------------------
